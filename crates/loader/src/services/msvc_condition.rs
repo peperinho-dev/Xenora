@@ -49,7 +49,7 @@ fn validate_condition(
 }
 
 fn condition_variable(memory: &GuestMemory, cnd: u64) -> Result<u64, ExitReason> {
-    validate_condition(memory, cnd, "condition read")?;
+    validate_condition(memory, cnd, "read")?;
     field_address(cnd, CND_CV)
 }
 
@@ -68,7 +68,7 @@ fn reset_owner(memory: &mut GuestMemory, mtx: u64, current: i32) -> Result<(), E
 }
 
 fn init_in_situ(memory: &mut GuestMemory, cnd: u64) -> Result<(), ExitReason> {
-    validate_condition(memory, cnd, "condition write")?;
+    validate_condition(memory, cnd, "write")?;
     // Placement-new of `_Stl_condition_variable` clears the unused word and
     // the Win32 condition cell; the rest of the 72-byte storage is untouched.
     memory.write_u64(cnd, 0).map_err(fault)?;
