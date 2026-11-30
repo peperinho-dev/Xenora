@@ -12,12 +12,12 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 1731 |
+| Canonical services | 1735 |
 | Typed registry services | 361 |
-| Manual code registrations | 1370 |
-| Canonical libraries | 58 |
+| Manual code registrations | 1374 |
+| Canonical libraries | 59 |
 | Implemented | 326 |
-| Partial | 1332 |
+| Partial | 1336 |
 | Stub | 73 |
 | Data-import services | 23 |
 | Aliases of every kind | 1117 |
@@ -43,6 +43,7 @@ independent acceptance or compatibility claims.
 | <code>api-ms-win-crt-math-l1-1-0.dll</code> | <code>c-runtime</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
 | <code>api-ms-win-crt-process-l1-1-0.dll</code> | <code>c-runtime</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
 | <code>bcrypt.dll</code> | <code>other</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <code>bink2scarlett.dll</code> | <code>other</code> | 4 | 0 | 4 | 0 | 0 | 4 | 0 | 0 |
 | <code>combase.dll</code> | <code>other</code> | 14 | 14 | 0 | 0 | 0 | 14 | 0 | 0 |
 | <code>d3d12.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
 | <code>gameinput.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |

@@ -13,6 +13,7 @@ mod advapi;
 mod audio_hal_fixture;
 mod bink_container;
 mod bink_playback_fixture;
+mod bink_workers;
 mod codepages;
 mod com;
 pub mod com_fixture;
@@ -1395,6 +1396,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     xg_linear::register(registry);
     xg_linear_computer::register(registry);
     bink_playback_fixture::register(registry, &state);
+    bink_workers::register(registry);
     audio_hal_fixture::register(registry);
     ffx_loader_public::register(registry);
     d3d_root_blob::register(registry);

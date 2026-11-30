@@ -3398,3 +3398,27 @@ fn wave34_console_root_blob_common_subset() {
         assert_eq!(g.call("BlobRelease", &[error]), 0);
     }
 }
+
+#[test]
+fn wave35_native_bink_worker_lifecycle() {
+    const DLL: &str = "Bink2Scarlett.dll";
+    let mut g = Guest::new(
+        &[
+            (DLL, "BinkStartAsyncThread"),
+            (DLL, "BinkRequestStopAsyncThread"),
+            (DLL, "BinkWaitStopAsyncThread"),
+            (DLL, "BinkFreeGlobals"),
+        ],
+        &[],
+    );
+    assert_eq!(g.call("BinkStartAsyncThread", &[2, 0]), 1);
+    assert_eq!(g.call("BinkStartAsyncThread", &[2, 0]), 0);
+    assert_eq!(g.call("BinkStartAsyncThread", &[3, 1]), 0);
+    assert_eq!(g.call("BinkWaitStopAsyncThread", &[2]), 0);
+    assert_eq!(g.call("BinkRequestStopAsyncThread", &[2]), 1);
+    assert_eq!(g.call("BinkWaitStopAsyncThread", &[2]), 1);
+    assert_eq!(g.call("BinkStartAsyncThread", &[2, 0]), 1);
+    g.call("BinkFreeGlobals", &[]);
+    assert_eq!(g.call("BinkStartAsyncThread", &[2, 0]), 1);
+    g.call("BinkFreeGlobals", &[]);
+}
