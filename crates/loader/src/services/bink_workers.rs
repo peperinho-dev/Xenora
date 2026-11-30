@@ -85,7 +85,50 @@ impl Drop for Pool {
     }
 }
 
+fn worker_ids(m: &crate::memory::GuestMemory, p: u64, n: u64) -> Option<Vec<u32>> {
+    let n = usize::try_from(n).ok()?;
+    if p == 0 || n == 0 || n > MAX_WORKERS {
+        return None;
+    }
+    p.checked_add((n * 4) as u64)?;
+    let mut ids = Vec::with_capacity(n);
+    for i in 0..n {
+        let id = m.read_u32(p + 4 * i as u64).ok()?;
+        if ids.contains(&id) {
+            return None;
+        }
+        ids.push(id);
+    }
+    Some(ids)
+}
+impl Pool {
+    fn batch(&mut self, ids: &[u32], wait: bool) -> bool {
+        if ids.is_empty()
+            || ids.len() > MAX_WORKERS
+            || ids.iter().enumerate().any(|(i, id)| {
+                ids[..i].contains(id)
+                    || self
+                        .workers
+                        .get(id)
+                        .is_none_or(|w| wait && w.stop.is_some())
+            })
+        {
+            return false;
+        }
+        let mut ok = true;
+        for &id in ids {
+            ok &= if wait {
+                self.wait(id)
+            } else {
+                self.request(id)
+            };
+        }
+        ok
+    }
+}
+
 pub(super) fn register(registry: &mut ImportRegistry) {
+    let allocator = super::bink_allocator::register(registry);
     let pool = Arc::new(Mutex::new(Pool::default()));
     let p = Arc::clone(&pool);
     registry.register_with_status(
@@ -120,11 +163,25 @@ pub(super) fn register(registry: &mut ImportRegistry) {
             ))
         },
     );
+
+    for (name, wait) in [
+        ("BinkRequestStopAsyncThreadsMulti", false),
+        ("BinkWaitStopAsyncThreadsMulti", true),
+    ] {
+        let p = Arc::clone(&pool);
+        registry.register_with_status(DLL, name, ServiceStatus::Partial, move |a, _, m| {
+            let Some(ids) = worker_ids(m, a.rcx, a.rdx) else {
+                return Ok(0);
+            };
+            Ok(u64::from(p.lock().expect("Bink workers").batch(&ids, wait)))
+        });
+    }
     registry.register_with_status(
         DLL,
         "BinkFreeGlobals",
         ServiceStatus::Partial,
         move |_, _, _| {
+            allocator.reset()?;
             pool.lock().expect("Bink workers").clear();
             Ok(0)
         },

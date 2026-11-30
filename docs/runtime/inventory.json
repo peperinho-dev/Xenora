@@ -12344,6 +12344,26 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "BinkRequestStopAsyncThreadsMulti"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "BinkSetMemory"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "BinkStartAsyncThread"
     },
     {
@@ -12354,7 +12374,37 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "BinkUtilFree"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "BinkUtilMalloc"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "BinkWaitStopAsyncThread"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "BinkWaitStopAsyncThreadsMulti"
     },
     {
       "data_import": false,
@@ -29200,15 +29250,15 @@
   "summary": {
     "aliases": 1117,
     "api_set_aliases": 901,
-    "canonical_services": 1735,
+    "canonical_services": 1740,
     "data_import_services": 23,
     "duplicate_registrations": 0,
     "implemented": 326,
     "implicit_status_services": 78,
     "libraries": 59,
-    "manual_services": 1374,
+    "manual_services": 1379,
     "ordinal_aliases": 35,
-    "partial": 1336,
+    "partial": 1341,
     "structural_consistency_findings": 16,
     "stub": 73,
     "typed_registry_entries": 361,

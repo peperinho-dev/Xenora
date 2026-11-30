@@ -11,6 +11,7 @@
 
 mod advapi;
 mod audio_hal_fixture;
+mod bink_allocator;
 mod bink_container;
 mod bink_playback_fixture;
 mod bink_workers;

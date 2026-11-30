@@ -3422,3 +3422,59 @@ fn wave35_native_bink_worker_lifecycle() {
     assert_eq!(g.call("BinkStartAsyncThread", &[2, 0]), 1);
     g.call("BinkFreeGlobals", &[]);
 }
+
+#[test]
+fn wave36_bink_multi_workers() {
+    const DLL: &str = "Bink2Scarlett.dll";
+    let mut g = Guest::new(
+        &[
+            (DLL, "BinkStartAsyncThread"),
+            (DLL, "BinkRequestStopAsyncThreadsMulti"),
+            (DLL, "BinkWaitStopAsyncThreadsMulti"),
+            (DLL, "BinkFreeGlobals"),
+        ],
+        &[],
+    );
+    let p = SCRATCH;
+    assert_eq!(g.call("BinkStartAsyncThread", &[1, 0]), 1);
+    assert_eq!(g.call("BinkStartAsyncThread", &[2, 0]), 1);
+    g.memory.write_u32(p, 1).unwrap();
+    g.memory.write_u32(p + 4, 1).unwrap();
+    assert_eq!(g.call("BinkRequestStopAsyncThreadsMulti", &[p, 2]), 0);
+    g.memory.write_u32(p + 4, 2).unwrap();
+    assert_eq!(g.call("BinkWaitStopAsyncThreadsMulti", &[p, 2]), 0);
+    assert_eq!(g.call("BinkRequestStopAsyncThreadsMulti", &[p, 2]), 1);
+    assert_eq!(g.call("BinkWaitStopAsyncThreadsMulti", &[p, 2]), 1);
+    assert_eq!(g.call("BinkStartAsyncThread", &[1, 0]), 1);
+    g.call("BinkFreeGlobals", &[]);
+}
+#[test]
+fn wave36_bink_allocator_callbacks() {
+    const DLL: &str = "Bink2Scarlett.dll";
+    let p = SCRATCH + 0x100;
+    let mut alloc = vec![0x48, 0xb8];
+    alloc.extend_from_slice(&p.to_le_bytes());
+    alloc.push(0xc3);
+    let free = vec![0xc6, 0x01, 0x5a, 0xc3];
+    let mut g = Guest::new(
+        &[
+            (DLL, "BinkSetMemory"),
+            (DLL, "BinkUtilMalloc"),
+            (DLL, "BinkUtilFree"),
+            (DLL, "BinkFreeGlobals"),
+        ],
+        &[alloc, free],
+    );
+    let default = g.call("BinkUtilMalloc", &[64]);
+    assert_ne!(default, 0);
+    g.call("BinkUtilFree", &[default]);
+    g.call("BinkSetMemory", &[support::routine(0), support::routine(1)]);
+    assert_eq!(g.call("BinkUtilMalloc", &[16]), p);
+    g.call("BinkUtilFree", &[p]);
+    assert_eq!(g.u32_at(p) & 255, 0x5a);
+    g.call("BinkFreeGlobals", &[]);
+    let default = g.call("BinkUtilMalloc", &[64]);
+    assert_ne!(default, 0);
+    assert_ne!(default, p);
+    g.call("BinkUtilFree", &[default]);
+}
