@@ -1253,3 +1253,78 @@ fn wave3_secure_wide_formatting() {
     assert_eq!(guest.memory.read_u16(buffer + 2).unwrap(), 101);
     assert_eq!(guest.memory.read_u16(buffer + 4).unwrap(), 0);
 }
+
+#[test]
+fn wave4_stat64_layout() {
+    const IMPORTS: &[(&str, &str)] = &[
+        ("kernel32.dll", "CreateFileW"),
+        ("kernel32.dll", "WriteFile"),
+        ("kernel32.dll", "CloseHandle"),
+        ("api-ms-win-crt-filesystem-l1-1-0.dll", "_wstat64"),
+        ("api-ms-win-crt-filesystem-l1-1-0.dll", "_wstat64i32"),
+    ];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let handle = create_file(&mut guest, "C:\\wave4.bin", GENERIC_WRITE);
+    assert_ne!(handle, INVALID_HANDLE_VALUE);
+
+    let data = SCRATCH + 0x200;
+    let written = SCRATCH + 0x300;
+
+    guest.memory.write_bytes(data, b"test").unwrap();
+    assert_eq!(guest.call("WriteFile", &[handle, data, 4, written, 0]), 1);
+    assert_eq!(guest.call("CloseHandle", &[handle]), 1);
+
+    let name = wide(&mut guest, "C:\\wave4.bin");
+    let stat = SCRATCH + 0x400;
+
+    guest.memory.write_u64(stat + 56, 0x12345678).unwrap();
+
+    assert_eq!(guest.call("_wstat64", &[name, stat]) as i32, 0);
+    assert_eq!(guest.memory.read_u64(stat + 24).unwrap(), 4);
+    assert_eq!(guest.memory.read_u16(stat + 8).unwrap(), 1);
+
+    for offset in [32, 40, 48] {
+        assert_eq!(guest.memory.read_u64(stat + offset).unwrap(), u64::MAX);
+    }
+
+    assert_eq!(guest.memory.read_u64(stat + 56).unwrap(), 0x12345678);
+
+    guest.memory.write_u64(stat + 48, 0x87654321).unwrap();
+    assert_eq!(guest.call("_wstat64i32", &[name, stat]) as i32, 0);
+    assert_eq!(guest.memory.read_u32(stat + 20).unwrap(), 4);
+    assert_eq!(guest.memory.read_u64(stat + 48).unwrap(), 0x87654321);
+
+    let missing = wide(&mut guest, "C:\\missing-wave4.bin");
+    assert_eq!(guest.call("_wstat64", &[missing, stat]) as i32, -1);
+    assert_eq!(guest.call("_wstat64", &[name, 0]) as i32, -1);
+}
+
+#[test]
+fn wave4_wide_stream_formatting() {
+    const API: &str = "api-ms-win-crt-stdio-l1-1-0.dll";
+    const PRINT: &str = "__stdio_common_vfwprintf";
+
+    const IMPORTS: &[(&str, &str)] = &[(API, "__acrt_iob_func"), (API, PRINT), (API, "fputc")];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let stdout = guest.call("__acrt_iob_func", &[1]);
+    let arguments = SCRATCH + 0x300;
+
+    guest.memory.write_u64(arguments, 42).unwrap();
+
+    let format = wide(&mut guest, "Value=%d\n");
+
+    assert_eq!(
+        guest.call(PRINT, &[0, stdout, format, 0, arguments]) as i32,
+        9
+    );
+
+    assert_eq!(guest.state.standard_output().as_slice(), b"Value=42\r\n");
+
+    assert_eq!(guest.call("fputc", &[65, stdout]) as i32, -1);
+
+    assert_eq!(guest.call(PRINT, &[0, 0, format, 0, arguments]) as i32, -1);
+
+    assert_eq!(guest.call(PRINT, &[0, stdout, 0, 0, arguments]) as i32, -1);
+}

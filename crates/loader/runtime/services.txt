@@ -3069,3 +3069,21 @@ service ucrtbase.dll __stdio_common_vsnwprintf_s(options: u64, buffer: ptr, coun
     fails -1 on truncation or invalid parameters
     ref Microsoft Learn, _vsnwprintf_s
     test runtime_file_types::wave3_secure_wide_formatting
+
+
+service ucrtbase.dll _wstat64(name: ptr, output: ptr) -> i32
+    handler _wstat64
+    status partial
+    alias api-ms-win-crt-filesystem-l1-1-0.dll
+    fails -1 with errno EINVAL or ENOENT
+    ref Microsoft CRT stat functions; mingw-w64 struct _stat64
+    test runtime_file_types::wave4_stat64_layout
+
+
+service ucrtbase.dll __stdio_common_vfwprintf(options: u64, stream: ptr, format: ptr, locale: ptr, arguments: ptr) -> i32
+    handler vfwprintf
+    status partial
+    alias api-ms-win-crt-stdio-l1-1-0.dll
+    fails -1 on invalid parameters or stream errors; unsupported formatting stops the guest
+    ref Microsoft CRT vfwprintf and wide formatted output
+    test runtime_file_types::wave4_wide_stream_formatting

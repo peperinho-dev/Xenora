@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 356 |
+| Services with a declared ABI | 358 |
 | Data exports (variables, not functions) | 10 |
-| Generated adapters | 346 |
-| Unique handler implementations | 324 |
+| Generated adapters | 348 |
+| Unique handler implementations | 326 |
 | Implemented | 112 |
-| Partial | 244 |
+| Partial | 246 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 356 |
-| API-set aliases (not services) | 392 |
+| Conformance-tested through guest dispatch | 358 |
+| API-set aliases (not services) | 394 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -375,3 +375,5 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!??1Init@ios_base@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | with the limit answer a count underflow meets |
 | `ucrtbase.dll!__stdio_common_vswprintf_s` | `(options: u64, buffer: ptr, count: u64, format: ptr, locale: ptr, arguments: ptr) -> i32` | partial | -1 on invalid parameters or insufficient capacity |
 | `ucrtbase.dll!__stdio_common_vsnwprintf_s` | `(options: u64, buffer: ptr, count: u64, maximum: u64, format: ptr, locale: ptr, arguments: ptr) -> i32` | partial | -1 on truncation or invalid parameters |
+| `ucrtbase.dll!_wstat64` | `(name: ptr, output: ptr) -> i32` | partial | -1 with errno EINVAL or ENOENT |
+| `ucrtbase.dll!__stdio_common_vfwprintf` | `(options: u64, stream: ptr, format: ptr, locale: ptr, arguments: ptr) -> i32` | partial | -1 on invalid parameters or stream errors; unsupported formatting stops the guest |

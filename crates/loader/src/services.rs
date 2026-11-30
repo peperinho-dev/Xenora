@@ -2416,6 +2416,32 @@ pub(crate) mod handlers {
         context.state.crt_streams().file(context.memory, index)
     }
 
+    pub fn vfwprintf(
+        context: &mut ServiceContext<'_>,
+        options: u64,
+        stream: u64,
+        format: u64,
+        locale: u64,
+        arguments: u64,
+    ) -> Outcome<i32> {
+        let outcome = {
+            let mut streams = context.state.crt_streams();
+            let mut drive = context.state.objects.lock().expect("guest object state");
+
+            streams.print_wide(
+                context.memory,
+                &mut drive,
+                options,
+                stream,
+                format,
+                locale,
+                arguments,
+            )
+        };
+
+        or_errno(context, outcome)
+    }
+
     pub fn vfprintf(
         context: &mut ServiceContext<'_>,
         options: u64,
@@ -3115,7 +3141,16 @@ pub(crate) mod handlers {
         let outcome = {
             let streams = context.state.crt_streams();
             let mut drive = context.state.objects.lock().expect("guest object state");
-            streams.stat_wide(context.memory, &mut drive, name, output)
+            streams.stat_wide(context.memory, &mut drive, name, output, false)
+        };
+        or_errno(context, outcome)
+    }
+
+    pub fn _wstat64(context: &mut ServiceContext<'_>, name: u64, output: u64) -> Outcome<i32> {
+        let outcome = {
+            let streams = context.state.crt_streams();
+            let mut drive = context.state.objects.lock().expect("guest object state");
+            streams.stat_wide(context.memory, &mut drive, name, output, true)
         };
         or_errno(context, outcome)
     }
