@@ -12324,7 +12324,47 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "BinkClose"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "BinkFreeGlobals"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "BinkGetKeyFrame"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "BinkNextFrame"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "BinkPause"
     },
     {
       "data_import": false,
@@ -12364,6 +12404,26 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "BinkSetWillLoop"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "BinkShouldSkip"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "BinkStartAsyncThread"
     },
     {
@@ -12385,6 +12445,16 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "BinkUtilMalloc"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "bink2scarlett.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "BinkWait"
     },
     {
       "data_import": false,
@@ -29250,15 +29320,15 @@
   "summary": {
     "aliases": 1117,
     "api_set_aliases": 901,
-    "canonical_services": 1740,
+    "canonical_services": 1747,
     "data_import_services": 23,
     "duplicate_registrations": 0,
     "implemented": 326,
     "implicit_status_services": 78,
     "libraries": 59,
-    "manual_services": 1379,
+    "manual_services": 1386,
     "ordinal_aliases": 35,
-    "partial": 1341,
+    "partial": 1348,
     "structural_consistency_findings": 16,
     "stub": 73,
     "typed_registry_entries": 361,

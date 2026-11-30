@@ -462,8 +462,114 @@ const OPS: &[&str] = &[
     "RequestStopWorkers",
     "JoinWorkers",
 ];
+
+// Wave 37: native-name control subset. Only handles issued by the explicit
+// OpenMemory fixture are admitted; no native HBINK layout or decoder is assumed.
+const WAVE37_DLL: &str = "Bink2Scarlett.dll";
+const WAVE37_OPS: &[&str] = &[
+    "BinkClose",
+    "BinkGetKeyFrame",
+    "BinkNextFrame",
+    "BinkPause",
+    "BinkSetWillLoop",
+    "BinkWait",
+    "BinkShouldSkip",
+];
+fn wave37_key(movie: &Movie, frame: u32, flags: u32) -> R<u64> {
+    if frame == 0 || frame as usize > movie.frame_count() || flags & !131 != 0 || flags & 3 == 3 {
+        return Err(INVALID);
+    }
+    let frame = frame as usize - 1;
+    let exclusive = flags & 128 != 0;
+    let previous = (0..=frame)
+        .rev()
+        .find(|&i| (!exclusive || i != frame) && movie.keyframe(i).unwrap_or(false));
+    let next = (frame..movie.frame_count())
+        .find(|&i| (!exclusive || i != frame) && movie.keyframe(i).unwrap_or(false));
+    let selected = match flags & 3 {
+        0 => previous,
+        1 => next,
+        2 => match (previous, next) {
+            (Some(p), Some(n)) => Some(if frame - p <= n - frame { p } else { n }),
+            (p, n) => p.or(n),
+        },
+        _ => return Err(INVALID),
+    };
+    Ok(selected.map_or(0, |i| i as u64 + 1))
+}
+fn wave37_control(
+    s: &mut State,
+    name: &str,
+    handle: u64,
+    arg: u32,
+    flags: u32,
+    now: u64,
+) -> R<u64> {
+    if name == "BinkClose" {
+        s.close(handle)?;
+        return Ok(0);
+    }
+    let p = s.get(handle)?;
+    match name {
+        "BinkGetKeyFrame" => wave37_key(&p.movie, arg, flags),
+        "BinkNextFrame" => {
+            p.advance(now)?;
+            Ok(0)
+        }
+        "BinkPause" => {
+            p.idle()?;
+            let previous = p.cursor.mode() == Mode::Paused;
+            match arg {
+                0 => p.cursor.resume(now),
+                1 => p.cursor.pause(now),
+                _ => return Err(INVALID),
+            }
+            .map_err(|_| INVALID)?;
+            // Experimental desktop-style previous pause state return.
+            Ok(u64::from(previous))
+        }
+        "BinkSetWillLoop" => {
+            if arg > 1 {
+                return Err(INVALID);
+            }
+            p.cursor.set_looping(arg != 0);
+            Ok(0)
+        }
+        "BinkWait" => Ok(u64::from(
+            !p.cursor.due(&p.movie, now).map_err(|_| INVALID)?,
+        )),
+        "BinkShouldSkip" => Ok(u64::from(
+            p.cursor.should_skip(&p.movie, now).map_err(|_| INVALID)?,
+        )),
+        _ => Err(NOT_IMPL),
+    }
+}
+fn wave37_register(
+    registry: &mut ImportRegistry,
+    runtime: &Arc<ServicesState>,
+    shared: &Arc<Mutex<State>>,
+) {
+    for &name in WAVE37_OPS {
+        let shared = Arc::clone(shared);
+        let runtime = Arc::clone(runtime);
+        registry.register_with_status(WAVE37_DLL, name, ServiceStatus::Partial, move |a, _, _| {
+            let mut s = shared.lock().expect("Bink fixture state");
+            wave37_control(
+                &mut s,
+                name,
+                a.rcx,
+                a.rdx as u32,
+                a.r8 as u32,
+                runtime.clock.performance_count(),
+            )
+            .map_err(|_| crate::cpu::ExitReason::IllegalInstruction(0xfe))
+        });
+    }
+}
+
 pub(super) fn register(registry: &mut ImportRegistry, runtime: &Arc<ServicesState>) {
     let shared = Arc::new(Mutex::new(State::default()));
+    wave37_register(registry, runtime, &shared);
     for &name in OPS {
         let s = Arc::clone(&shared);
         let clock = Arc::clone(runtime);
@@ -481,6 +587,69 @@ pub(super) fn register(registry: &mut ImportRegistry, runtime: &Arc<ServicesStat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave37_keys() {
+        let movie = Movie::parse(&fixture()).unwrap();
+        assert_eq!(wave37_key(&movie, 2, 0), Ok(1));
+        assert_eq!(wave37_key(&movie, 2, 1), Ok(3));
+        assert_eq!(wave37_key(&movie, 2, 2), Ok(1));
+        assert_eq!(wave37_key(&movie, 1, 129), Ok(3));
+        assert_eq!(wave37_key(&movie, 3, 129), Ok(0));
+        assert_eq!(wave37_key(&movie, 0, 0), Err(INVALID));
+        assert_eq!(wave37_key(&movie, 1, 3), Err(INVALID));
+    }
+    #[test]
+    fn wave37_controls() {
+        let mut s = State::default();
+        let h = s.open(&fixture(), 0).unwrap();
+        assert_eq!(wave37_control(&mut s, "BinkWait", h, 0, 0, 0), Ok(0));
+        assert_eq!(wave37_control(&mut s, "BinkPause", h, 1, 0, 10), Ok(0));
+        assert_eq!(wave37_control(&mut s, "BinkWait", h, 0, 0, 20), Ok(1));
+        assert_eq!(wave37_control(&mut s, "BinkPause", h, 0, 0, 30), Ok(1));
+        assert_eq!(
+            wave37_control(&mut s, "BinkNextFrame", h, 0, 0, 30),
+            Err(EMPTY)
+        );
+        s.get(h).unwrap().inspect().unwrap();
+        assert_eq!(wave37_control(&mut s, "BinkNextFrame", h, 0, 0, 30), Ok(0));
+        assert_eq!(s.get(h).unwrap().cursor.position(), 1);
+        assert_eq!(wave37_control(&mut s, "BinkWait", h, 0, 0, 30), Ok(1));
+        assert_eq!(
+            wave37_control(&mut s, "BinkShouldSkip", h, 0, 0, 900000),
+            Ok(1)
+        );
+    }
+    #[test]
+    fn wave37_close_and_loop() {
+        let mut s = State::default();
+        let h = s.open(&fixture(), 0).unwrap();
+        assert_eq!(wave37_control(&mut s, "BinkSetWillLoop", h, 1, 0, 0), Ok(0));
+        let p = s.get(h).unwrap();
+        p.seek(2, 0).unwrap();
+        p.inspect().unwrap();
+        assert_eq!(wave37_control(&mut s, "BinkNextFrame", h, 0, 0, 0), Ok(0));
+        assert_eq!(s.get(h).unwrap().cursor.position(), 0);
+        assert_eq!(wave37_control(&mut s, "BinkClose", h, 0, 0, 0), Ok(0));
+        assert_eq!(
+            wave37_control(&mut s, "BinkClose", h, 0, 0, 0),
+            Err(INVALID)
+        );
+    }
+    #[test]
+    fn wave37_busy_and_invalid() {
+        let mut s = State::default();
+        let h = s.open(&fixture(), 0).unwrap();
+        s.start(1).unwrap();
+        s.submit(h, &[1]).unwrap();
+        assert_eq!(wave37_control(&mut s, "BinkClose", h, 0, 0, 0), Err(BUSY));
+        assert_eq!(wave37_control(&mut s, "BinkPause", h, 1, 0, 0), Err(BUSY));
+        assert_eq!(
+            wave37_control(&mut s, "BinkNextFrame", h, 0, 0, 0),
+            Err(BUSY)
+        );
+        assert_eq!(wave37_control(&mut s, "BinkWait", 0, 0, 0, 0), Err(INVALID));
+    }
     fn fixture() -> Vec<u8> {
         let mut b = vec![0; 72];
         b[..4].copy_from_slice(b"KB2f");

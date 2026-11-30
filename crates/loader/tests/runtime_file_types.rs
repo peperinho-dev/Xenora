@@ -3478,3 +3478,60 @@ fn wave36_bink_allocator_callbacks() {
     assert_ne!(default, p);
     g.call("BinkUtilFree", &[default]);
 }
+
+#[test]
+fn wave37_bink_control_exports() {
+    const N: &str = "Bink2Scarlett.dll";
+    const F: &str = "xenora_bink_fixture.dll";
+    let mut g = Guest::new(
+        &[
+            (F, "OpenMemory"),
+            (F, "InspectFrame"),
+            (F, "MovieInfo"),
+            (N, "BinkClose"),
+            (N, "BinkGetKeyFrame"),
+            (N, "BinkNextFrame"),
+            (N, "BinkPause"),
+            (N, "BinkSetWillLoop"),
+            (N, "BinkWait"),
+            (N, "BinkShouldSkip"),
+        ],
+        &[],
+    );
+    let p = SCRATCH;
+    let o = p + 128;
+    let mut b = vec![0; 72];
+    b[..4].copy_from_slice(b"KB2f");
+    for (pos, v) in [
+        (4, 64u32),
+        (8, 3),
+        (12, 4),
+        (16, 3),
+        (20, 16),
+        (24, 16),
+        (28, 25),
+        (32, 1),
+        (44, 61),
+        (48, 64),
+        (52, 69),
+        (56, 72),
+    ] {
+        b[pos..pos + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    b[60..72].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    g.memory.write_bytes(p, &b).unwrap();
+    assert_eq!(g.call("OpenMemory", &[p, 72, o]), 0);
+    let h = g.u64_at(o);
+    assert_eq!(g.call("BinkGetKeyFrame", &[h, 2, 0]), 1);
+    assert_eq!(g.call("BinkGetKeyFrame", &[h, 2, 1]), 3);
+    assert_eq!(g.call("BinkSetWillLoop", &[h, 1]), 0);
+    assert_eq!(g.call("BinkPause", &[h, 1]), 0);
+    assert_eq!(g.call("BinkWait", &[h]), 1);
+    assert_eq!(g.call("BinkShouldSkip", &[h]), 0);
+    assert_eq!(g.call("BinkPause", &[h, 0]), 1);
+    assert_eq!(g.call("InspectFrame", &[h]), 0);
+    g.call("BinkNextFrame", &[h]);
+    assert_eq!(g.call("MovieInfo", &[h, o]), 0);
+    assert_eq!(g.u64_at(o + 40), 1);
+    g.call("BinkClose", &[h]);
+}
