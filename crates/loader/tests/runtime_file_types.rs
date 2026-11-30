@@ -1984,3 +1984,77 @@ fn wave7_response_provider_roundtrip() {
         0x80070057
     );
 }
+
+#[test]
+fn wave8_exception_message_lifetime_and_type_order() {
+    const DLL: &str = "vcruntime140.dll";
+    const COPY: &str = "__std_exception_copy";
+    const DEST: &str = "__std_exception_destroy";
+    const CMP: &str = "__std_type_info_compare";
+    const IMPORTS: &[(&str, &str)] = &[(DLL, COPY), (DLL, DEST), (DLL, CMP)];
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let src = SCRATCH + 0x100;
+    let dst = SCRATCH + 0x200;
+    let message = SCRATCH + 0x300;
+    guest.memory.write_bytes(message, b"example\0").unwrap();
+    guest.memory.write_u64(src, message).unwrap();
+    guest.memory.write_u8(src + 8, 0).unwrap();
+    guest.call(COPY, &[src, dst]);
+    assert_eq!(guest.memory.read_u64(dst).unwrap(), message);
+    assert_eq!(guest.memory.read_u8(dst + 8).unwrap(), 0);
+    guest.call(DEST, &[dst]);
+    assert_eq!(guest.memory.read_u64(dst).unwrap(), 0);
+    assert_eq!(guest.memory.read_u8(message).unwrap(), b'e');
+    guest.memory.write_u8(src + 8, 1).unwrap();
+    guest.call(COPY, &[src, dst]);
+    let cloned = guest.memory.read_u64(dst).unwrap();
+    assert_ne!(cloned, message);
+    assert_ne!(cloned, 0);
+    assert_eq!(guest.memory.read_u8(dst + 8).unwrap(), 1);
+    for (i, byte) in b"example\0".iter().enumerate() {
+        assert_eq!(guest.memory.read_u8(cloned + i as u64).unwrap(), *byte);
+    }
+    guest.call(DEST, &[dst]);
+    assert_eq!(guest.memory.read_u64(dst).unwrap(), 0);
+    assert_eq!(guest.memory.read_u8(dst + 8).unwrap(), 0);
+    assert!(guest.memory.read_u8(cloned).is_err());
+    guest.call(DEST, &[dst]);
+    let a = SCRATCH + 0x400;
+    let b = SCRATCH + 0x500;
+    guest.memory.write_bytes(a + 8, b".?AVA@@\0").unwrap();
+    guest.memory.write_bytes(b + 8, b".?AVB@@\0").unwrap();
+    assert!((guest.call(CMP, &[a, b]) as i32) < 0);
+    assert!((guest.call(CMP, &[b, a]) as i32) > 0);
+    guest.memory.write_bytes(b + 8, b".?AVA@@\0").unwrap();
+    assert_eq!(guest.call(CMP, &[a, b]) as i32, 0);
+}
+#[test]
+fn wave8_purecall_handler_and_terminal_path() {
+    const DLL: &str = "vcruntime140.dll";
+    const SET: &str = "_set_purecall_handler";
+    const GET: &str = "_get_purecall_handler";
+    const CALL: &str = "_purecall";
+    const IMPORTS: &[(&str, &str)] = &[(DLL, SET), (DLL, GET), (DLL, CALL)];
+    let marker = SCRATCH + 0x100;
+    // Original guest callback: mov rax, marker; mov byte ptr [rax], 1; ret.
+    let mut code = vec![0x48, 0xb8];
+    code.extend(marker.to_le_bytes());
+    code.extend([0xc6, 0x00, 0x01, 0xc3]);
+    let mut guest = Guest::new(IMPORTS, &[code]);
+    let entry = support::routine(0);
+    assert_eq!(guest.call(GET, &[]), 0);
+    assert_eq!(guest.call(SET, &[entry]), 0);
+    assert_eq!(guest.call(GET, &[]), entry);
+    assert_eq!(guest.call(SET, &[0]), entry);
+    assert_eq!(guest.call(SET, &[entry]), 0);
+    assert_eq!(
+        guest.fails(CALL, &[]),
+        xenora_loader::cpu::ExitReason::ProcessExit(3)
+    );
+    assert_eq!(guest.memory.read_u8(marker).unwrap(), 1);
+    let mut guest = Guest::new(IMPORTS, &[]);
+    assert_eq!(
+        guest.fails(CALL, &[]),
+        xenora_loader::cpu::ExitReason::ProcessExit(3)
+    );
+}

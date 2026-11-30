@@ -52,6 +52,7 @@ pub(crate) mod modules;
 mod msvc_basic_ios;
 mod msvc_condition;
 mod msvc_ctype;
+mod msvc_exception_data;
 mod msvc_ios_lifecycle;
 mod msvc_ios_storage;
 mod msvc_istream_extract;
@@ -1150,6 +1151,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     threads::register(registry, &state);
     static_cxx::register(registry, &state);
     msvc_stl::register(registry, &state);
+    msvc_exception_data::register(registry);
     msvc_thread::register(registry, &state);
     msvc_lockit::register(registry, &state);
     msvc_mutex::register(registry, &state);
