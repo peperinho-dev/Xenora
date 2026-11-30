@@ -1172,6 +1172,57 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     msvc_stl::register_stream_buffer_pointers(registry, &state);
     msvc_stl::register_atomic_deadlines(registry, &state);
     crate::exceptions::register(registry);
+
+    {
+        let file_mode_state = Arc::clone(&state);
+        registry.register_with_status(
+            "ucrtbase.dll",
+            "_set_fmode",
+            crate::imports::ServiceStatus::Partial,
+            move |args, cpu, memory| {
+                let mode = args.rcx as u32;
+
+                if mode == 0x10000 {
+                    return Err(crate::cpu::ExitReason::IllegalInstruction(0xFE));
+                }
+
+                if mode != 0x4000 && mode != 0x8000 {
+                    crt::set_errno(memory, cpu.gs_base, crt::EINVAL)?;
+                    return Ok(u64::from(crt::EINVAL));
+                }
+
+                let address = file_mode_state.crt_startup().file_mode_address(memory, 0)?;
+
+                memory
+                    .write_u32(address, mode)
+                    .map_err(crate::cpu::ExitReason::MemoryFault)?;
+
+                Ok(0)
+            },
+        );
+
+        registry.alias(
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "ucrtbase.dll",
+            "_set_fmode",
+        );
+    }
+
+    // Windows API-set compatibility aliases.
+    registry.alias(
+        "api-ms-win-core-string-obsolete-l1-1-0.dll",
+        "kernel32.dll",
+        "lstrcmpW",
+    );
+
+    for symbol in ["RtlCaptureContext", "RtlLookupFunctionEntry"] {
+        registry.alias(
+            "api-ms-win-core-rtlsupport-l1-1-0.dll",
+            "kernel32.dll",
+            symbol,
+        );
+    }
+
     crt_jump::register(registry);
     xnetworking::register(registry);
 
@@ -2562,6 +2613,53 @@ pub(crate) mod handlers {
             arguments,
         );
         or_errno(context, outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn vswprintf_s(
+        context: &mut ServiceContext<'_>,
+        options: u64,
+        buffer: u64,
+        count: u64,
+        format: u64,
+        locale: u64,
+        arguments: u64,
+    ) -> Outcome<i32> {
+        let result = crt_streams::print_to_wide_secure(
+            context.memory,
+            options,
+            buffer,
+            count,
+            None,
+            format,
+            locale,
+            arguments,
+        );
+        or_errno(context, result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn vsnwprintf_s(
+        context: &mut ServiceContext<'_>,
+        options: u64,
+        buffer: u64,
+        count: u64,
+        maximum: u64,
+        format: u64,
+        locale: u64,
+        arguments: u64,
+    ) -> Outcome<i32> {
+        let result = crt_streams::print_to_wide_secure(
+            context.memory,
+            options,
+            buffer,
+            count,
+            Some(maximum),
+            format,
+            locale,
+            arguments,
+        );
+        or_errno(context, result)
     }
 
     pub fn vfprintf_s(

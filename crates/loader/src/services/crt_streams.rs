@@ -538,6 +538,85 @@ pub(super) fn print_to_wide_buffer(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn print_to_wide_secure(
+    memory: &mut GuestMemory,
+    options: u64,
+    buffer: u64,
+    count: u64,
+    maximum: Option<u64>,
+    format: u64,
+    locale: u64,
+    arguments: u64,
+) -> Outcome<i32> {
+    if maximum == Some(0) && buffer == 0 && count == 0 {
+        return Ok(Ok(0));
+    }
+
+    if buffer == 0 || count == 0 {
+        return Ok(Err(Failed(-1, EINVAL)));
+    }
+
+    if format == 0 {
+        memory.write_u16(buffer, 0).map_err(fault)?;
+        return Ok(Err(Failed(-1, EINVAL)));
+    }
+
+    if options & !KNOWN_OPTIONS != 0 || locale != 0 {
+        return Err(RUNTIME_LIMIT);
+    }
+
+    let template = wide_format_string(memory, format)?;
+    let mut source = WideVaList {
+        memory,
+        next: arguments,
+    };
+
+    let floats = crt_format::Floats {
+        three_digit_exponents: options & LEGACY_THREE_DIGIT_EXPONENTS != 0,
+        standard_rounding: options & STANDARD_ROUNDING != 0,
+    };
+
+    let mut units = match super::crt_wformat::wformat(&template, &mut source, floats) {
+        Ok(units) => units,
+        Err(crt_format::FormatError::Invalid) => {
+            memory.write_u16(buffer, 0).map_err(fault)?;
+            return Ok(Err(Failed(-1, EINVAL)));
+        }
+        Err(crt_format::FormatError::Unsupported | crt_format::FormatError::TooLong) => {
+            return Err(RUNTIME_LIMIT);
+        }
+        Err(crt_format::FormatError::Fault(error)) => {
+            return Err(fault(error));
+        }
+    };
+
+    let len = units.len() as u64;
+
+    let truncation_allowed = maximum.is_some_and(|max| max == u64::MAX || max < count);
+
+    if len >= count && !truncation_allowed {
+        memory.write_u16(buffer, 0).map_err(fault)?;
+        return Ok(Err(Failed(-1, ERANGE)));
+    }
+
+    let capacity = maximum.unwrap_or(u64::MAX).min(count - 1);
+
+    let truncated = len > capacity;
+
+    units.truncate(capacity.min(len) as usize);
+    units.push(0);
+
+    let mut stored = Vec::with_capacity(units.len() * 2);
+    for unit in units {
+        stored.extend(unit.to_le_bytes());
+    }
+
+    memory.write_bytes(buffer, &stored).map_err(fault)?;
+
+    Ok(Ok(if truncated { -1 } else { len as i32 }))
+}
+
 pub(super) fn print_to_buffer(
     memory: &mut GuestMemory,
     options: u64,

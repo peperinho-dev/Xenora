@@ -46,6 +46,18 @@ fn count_address(slot: &mut Option<u64>, memory: &mut GuestMemory) -> Result<u64
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
+    registry.register_with_status(
+        MODULE,
+        "?_Random_device@std@@YAIXZ",
+        ServiceStatus::Partial,
+        |_, _, _| {
+            let mut bytes = [0u8; 4];
+            super::advapi::fill_random(&mut bytes)
+                .map_err(|_| ExitReason::IllegalInstruction(0xFE))?;
+            Ok(u64::from(u32::from_le_bytes(bytes)))
+        },
+    );
+
     let standard_ostreams = Arc::clone(&state.msvc_standard_ostreams);
 
     // Microsoft x64 locale::facet has a 32-bit reference count at offset 8.

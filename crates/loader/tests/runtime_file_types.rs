@@ -1177,3 +1177,79 @@ fn dot_components_resolve_lexically_before_lookup() {
     let bad = create_file_disposition(&mut guest, "...", GENERIC_WRITE, 4);
     assert_eq!(bad, INVALID_HANDLE_VALUE);
 }
+
+#[test]
+fn wave2_file_mode_updates_guest_state() {
+    const IMPORTS: &[(&str, &str)] = &[
+        ("ucrtbase.dll", "__p__fmode"),
+        ("api-ms-win-crt-stdio-l1-1-0.dll", "_set_fmode"),
+    ];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let cell = guest.call("__p__fmode", &[]);
+
+    assert_eq!(guest.call("_set_fmode", &[0x8000]), 0);
+    assert_eq!(guest.memory.read_u32(cell).unwrap(), 0x8000);
+
+    assert_eq!(guest.call("_set_fmode", &[0x4000]), 0);
+    assert_eq!(guest.memory.read_u32(cell).unwrap(), 0x4000);
+
+    assert_eq!(guest.call("_set_fmode", &[123]), 22);
+    assert_eq!(guest.memory.read_u32(cell).unwrap(), 0x4000);
+}
+
+#[test]
+fn wave2_random_device_returns_host_entropy() {
+    const SYMBOL: &str = "?_Random_device@std@@YAIXZ";
+    const IMPORTS: &[(&str, &str)] = &[("msvcp140.dll", SYMBOL)];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let mut values = std::collections::BTreeSet::new();
+
+    for _ in 0..16 {
+        let value = guest.call(SYMBOL, &[]);
+        assert!(value <= u32::MAX as u64);
+        values.insert(value);
+    }
+
+    assert!(values.len() > 1);
+}
+
+#[test]
+fn wave3_secure_wide_formatting() {
+    const A: &str = "__stdio_common_vswprintf_s";
+    const B: &str = "__stdio_common_vsnwprintf_s";
+    const API: &str = "api-ms-win-crt-stdio-l1-1-0.dll";
+    const IMPORTS: &[(&str, &str)] = &[(API, A), (API, B)];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+
+    let format = SCRATCH + 0x100;
+    let buffer = SCRATCH + 0x200;
+    let arguments = SCRATCH + 0x300;
+
+    for (i, unit) in "Hello".encode_utf16().chain([0]).enumerate() {
+        guest.memory.write_u16(format + i as u64 * 2, unit).unwrap();
+    }
+
+    assert_eq!(guest.call(A, &[0, buffer, 16, format, 0, arguments]), 5);
+
+    assert_eq!(guest.memory.read_u16(buffer).unwrap(), 72);
+    assert_eq!(guest.memory.read_u16(buffer + 10).unwrap(), 0);
+
+    assert_eq!(
+        guest.call(A, &[0, buffer, 3, format, 0, arguments]) as i32,
+        -1
+    );
+
+    assert_eq!(guest.memory.read_u16(buffer).unwrap(), 0);
+
+    assert_eq!(
+        guest.call(B, &[0, buffer, 3, u64::MAX, format, 0, arguments]) as i32,
+        -1
+    );
+
+    assert_eq!(guest.memory.read_u16(buffer).unwrap(), 72);
+    assert_eq!(guest.memory.read_u16(buffer + 2).unwrap(), 101);
+    assert_eq!(guest.memory.read_u16(buffer + 4).unwrap(), 0);
+}

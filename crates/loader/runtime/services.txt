@@ -3052,3 +3052,20 @@ service msvcp140.dll ??1Init@ios_base@std@@QEAA@XZ(object: ptr) -> u64
     fails with the limit answer a count underflow meets
     ref iostream ios_base Init
     test guest_msvc_ios_init::nested_initializers_track_lifetimes_and_final_flush_returns
+
+
+service ucrtbase.dll __stdio_common_vswprintf_s(options: u64, buffer: ptr, count: u64, format: ptr, locale: ptr, arguments: ptr) -> i32
+    handler vswprintf_s
+    status partial
+    alias api-ms-win-crt-stdio-l1-1-0.dll
+    fails -1 on invalid parameters or insufficient capacity
+    ref Microsoft Learn, vswprintf_s
+    test runtime_file_types::wave3_secure_wide_formatting
+
+service ucrtbase.dll __stdio_common_vsnwprintf_s(options: u64, buffer: ptr, count: u64, maximum: u64, format: ptr, locale: ptr, arguments: ptr) -> i32
+    handler vsnwprintf_s
+    status partial
+    alias api-ms-win-crt-stdio-l1-1-0.dll
+    fails -1 on truncation or invalid parameters
+    ref Microsoft Learn, _vsnwprintf_s
+    test runtime_file_types::wave3_secure_wide_formatting
