@@ -7,13 +7,15 @@ use std::sync::Arc;
 
 use xenora_loader::ServicesState;
 use xenora_loader::graphics::{
-    FenceOperation, GraphicsBackendId, GraphicsError, NativeFence, TextureFormat, TexturedDraw,
+    D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_MIRROR,
+    D3D12_TEXTURE_ADDRESS_MODE_WRAP, FenceOperation, GraphicsBackendId, GraphicsError, NativeFence,
+    TextureFormat, TexturedDraw,
 };
 use xenora_metal::NativeCompute;
 use xenora_metal::sampler::MetalSampler;
 use xenora_metal::texture_pipeline::{MetalRgba8Texture, Rgba8MipLevel, Rgba8TextureDesc};
 use xenora_shader::{Architecture, PIXEL_ENTRY_POINT, VERTEX_ENTRY_POINT, compile_graphics};
-use xenora_texture::{Bc1Upload, Bc1UploadDesc, SamplerDesc};
+use xenora_texture::{AddressMode, Bc1Upload, Bc1UploadDesc, SamplerDesc};
 
 #[derive(Clone, Copy)]
 pub enum Backend {
@@ -119,8 +121,16 @@ fn render_sampled(
     msl: &str,
     draw: &TexturedDraw<'_>,
 ) -> Result<Vec<u8>, GraphicsError> {
-    let sampler =
-        MetalSampler::new(gpu.device(), SamplerDesc::nearest_clamp()).map_err(backend_error)?;
+    let address = |mode| match mode {
+        D3D12_TEXTURE_ADDRESS_MODE_CLAMP => Ok(AddressMode::ClampToEdge),
+        D3D12_TEXTURE_ADDRESS_MODE_WRAP => Ok(AddressMode::Wrap),
+        D3D12_TEXTURE_ADDRESS_MODE_MIRROR => Ok(AddressMode::Mirror),
+        _ => Err(GraphicsError::Unsupported("sampler address mode")),
+    };
+    let mut sampler_desc = SamplerDesc::nearest_clamp();
+    sampler_desc.address_u = address(draw.sampler.address_u)?;
+    sampler_desc.address_v = address(draw.sampler.address_v)?;
+    let sampler = MetalSampler::new(gpu.device(), sampler_desc).map_err(backend_error)?;
     let entries = [VERTEX_ENTRY_POINT, PIXEL_ENTRY_POINT];
     let extent = [draw.viewport.0, draw.viewport.1];
     let width = draw.texture.width as usize;
@@ -193,4 +203,59 @@ pub fn trace(state: &ServicesState) {
         "trace graphics backend={backend} frames={} last_draws={} width={} height={}",
         frame.frame_index, frame.draw_count, frame.width, frame.height,
     );
+}
+
+#[cfg(test)]
+mod sampler_tests {
+    use super::*;
+    use xenora_loader::graphics::{SamplerDesc as GuestSampler, TextureView};
+
+    #[test]
+    #[ignore = "requires native Metal on Apple Silicon"]
+    fn hosted_sampler_honours_address_modes_on_both_axes() {
+        let gpu = NativeCompute::new().expect("native Metal device");
+        let msl = compile_sampled_shader().expect("translated shader");
+        let rgba = [10, 0, 0, 255, 20, 0, 0, 255, 30, 0, 0, 255, 40, 0, 0, 255];
+        for vertical in [false, true] {
+            for (mode, expected) in [
+                (D3D12_TEXTURE_ADDRESS_MODE_CLAMP, 10),
+                (D3D12_TEXTURE_ADDRESS_MODE_WRAP, 40),
+                (D3D12_TEXTURE_ADDRESS_MODE_MIRROR, 10),
+            ] {
+                let mut guest_sampler = GuestSampler::point_clamp();
+                if vertical {
+                    guest_sampler.address_v = mode;
+                } else {
+                    guest_sampler.address_u = mode;
+                }
+                let coord = if vertical {
+                    [0.5, -0.125, 0.0, 0.0]
+                } else {
+                    [-0.125, 0.5, 0.0, 0.0]
+                };
+                let draw = TexturedDraw {
+                    positions: [
+                        [-1.0, 1.0, 0.5, 1.0],
+                        [3.0, 1.0, 0.5, 1.0],
+                        [-1.0, -3.0, 0.5, 1.0],
+                    ],
+                    texcoords: [coord; 3],
+                    viewport: (1, 1),
+                    clear_color: [0, 0, 255, 255],
+                    texture: TextureView {
+                        format: TextureFormat::Rgba8Unorm,
+                        width: if vertical { 1 } else { 4 },
+                        height: if vertical { 4 } else { 1 },
+                        bytes: &rgba,
+                    },
+                    sampler: guest_sampler,
+                };
+                assert_eq!(
+                    render_sampled(&gpu, &msl, &draw).unwrap(),
+                    [expected, 0, 0, 255],
+                    "mode {mode}, vertical {vertical}"
+                );
+            }
+        }
+    }
 }

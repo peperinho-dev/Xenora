@@ -2407,8 +2407,7 @@ bind it to fragment texture 0 and sampler 0, which are the `tex0` and `samp0` ar
 the translated `image_sample_lz` pixel stage. The shared hosted Metal adapter
 installs that renderer for both the CLI and XTRE: it uploads RGBA8 levels with
 `NativeCompute::render_rgba8_sampled` and BC1 levels with
-`NativeCompute::render_rgba8_sampled_bc1`, using the nearest clamp sampler the
-guest contract allows. The software reference has no
+`NativeCompute::render_rgba8_sampled_bc1`, using the guest's point-sampler address modes (clamp, wrap or mirror). The software reference has no
 clipping or depth test. A pixel is covered when its centre lies inside or on
 an edge of the triangle. The texture coordinate is interpolated affinely, so
 `w = 1` is required, and point sampled with the sampler's address mode applied
