@@ -16,14 +16,14 @@ independent acceptance or compatibility claims.
 | Typed registry services | 354 |
 | Manual code registrations | 1020 |
 | Canonical libraries | 38 |
-| Implemented | 327 |
-| Partial | 1047 |
+| Implemented | 322 |
+| Partial | 1052 |
 | Stub | 0 |
 | Data-import services | 17 |
-| Aliases of every kind | 1098 |
-| API-set aliases | 883 |
+| Aliases of every kind | 1106 |
+| API-set aliases | 891 |
 | Ordinal aliases | 35 |
-| Statuses never explicitly set | 83 |
+| Statuses never explicitly set | 78 |
 | Duplicate canonical registrations | 0 |
 | Structural consistency findings | 16 |
 
@@ -53,7 +53,7 @@ independent acceptance or compatibility claims.
 | <code>msvcp140_codecvt_ids.dll</code> | <code>other</code> | 4 | 0 | 4 | 4 | 0 | 4 | 0 | 0 |
 | <code>msvcrt.dll</code> | <code>c-runtime</code> | 41 | 20 | 21 | 7 | 14 | 27 | 0 | 14 |
 | <code>psapi.dll</code> | <code>windows-system</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
-| <code>ucrtbase.dll</code> | <code>c-runtime</code> | 349 | 213 | 136 | 0 | 125 | 224 | 0 | 11 |
+| <code>ucrtbase.dll</code> | <code>c-runtime</code> | 349 | 213 | 136 | 0 | 120 | 229 | 0 | 6 |
 | <code>user32.dll</code> | <code>other</code> | 16 | 0 | 16 | 0 | 0 | 16 | 0 | 0 |
 | <code>vcruntime140.dll</code> | <code>other</code> | 5 | 0 | 5 | 0 | 0 | 5 | 0 | 0 |
 | <code>winhttp.dll</code> | <code>other</code> | 19 | 0 | 19 | 0 | 0 | 19 | 0 | 0 |
@@ -77,7 +77,7 @@ metadata, are in `inventory.json`.
 
 | Alias kind | Count |
 | --- | --- |
-| API-set | 883 |
+| API-set | 891 |
 | Ordinal | 35 |
 | Other module | 180 |
 
@@ -143,13 +143,8 @@ before analysis; structurally valid discrepancies remain visible here.
 | <code>ucrtbase.dll!_chdir (name)</code> | implemented | manual |
 | <code>ucrtbase.dll!_getcwd (name)</code> | implemented | manual |
 | <code>ucrtbase.dll!_onexit (name)</code> | implemented | manual |
-| <code>ucrtbase.dll!_stricmp (name)</code> | implemented | manual |
-| <code>ucrtbase.dll!_strnicmp (name)</code> | implemented | manual |
-| <code>ucrtbase.dll!strcspn (name)</code> | implemented | manual |
-| <code>ucrtbase.dll!strpbrk (name)</code> | implemented | manual |
 | <code>ucrtbase.dll!strspn (name)</code> | implemented | manual |
 | <code>ucrtbase.dll!strstr (name)</code> | implemented | manual |
-| <code>ucrtbase.dll!strtok (name)</code> | implemented | manual |
 | <code>ws2_32.dll!WSAGetLastError (name)</code> | implemented | manual |
 | <code>ws2_32.dll!WSASetLastError (name)</code> | implemented | manual |
 | <code>ws2_32.dll!htonl (name)</code> | implemented | manual |
