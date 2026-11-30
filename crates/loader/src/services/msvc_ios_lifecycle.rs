@@ -513,6 +513,13 @@ pub(super) fn register(
     let shared = Arc::clone(storage);
     registry.register_with_status(
         MODULE,
+        "?_Ios_base_dtor@ios_base@std@@CAXPEAV12@@Z",
+        ServiceStatus::Partial,
+        move |args, _, memory| destroy_base(memory, &shared, args.rcx),
+    );
+    let shared = Arc::clone(storage);
+    registry.register_with_status(
+        MODULE,
         IOS_BASE_DTOR,
         ServiceStatus::Partial,
         move |args, _, memory| destroy_base(memory, &shared, args.rcx),

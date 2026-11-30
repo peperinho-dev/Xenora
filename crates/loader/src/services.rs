@@ -46,6 +46,7 @@ mod gdk_queue;
 mod graphics;
 mod heap;
 mod locale;
+mod media_foundation;
 pub(crate) mod modules;
 mod msvc_basic_ios;
 mod msvc_condition;
@@ -1706,6 +1707,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     );
     winsock::register(registry, &state);
     winhttp::register(registry, &state);
+    media_foundation::register(registry, &state);
     task_fixture::register(registry, &state);
     platform_fixture::register(registry, &state);
     gdk_queue::register(registry, &state);

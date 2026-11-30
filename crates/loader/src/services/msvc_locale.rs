@@ -326,6 +326,74 @@ fn prepare(memory: &mut GuestMemory, shared: &Shared) -> Result<(), ExitReason> 
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, shared: Shared) {
+    for symbol in [
+        "?_Getcat@?$codecvt@DDU_Mbstatet@@@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z",
+        "?_Getcat@?$ctype@_W@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z",
+    ] {
+        registry.register_with_status(MODULE, symbol, ServiceStatus::Partial, |args, _, memory| {
+            if args.rcx != 0 && memory.read_u64(args.rcx).map_err(ExitReason::MemoryFault)? == 0 {
+                return Err(LIMIT);
+            }
+            Ok(2)
+        });
+    }
+
+    // A member returning a nontrivial locale by value receives its result
+    // storage in RDX, following the Microsoft x64 member-call convention.
+    let getloc_state = Arc::clone(&shared);
+    registry.register_with_status(
+        MODULE,
+        "?getloc@ios_base@std@@QEBA?AVlocale@2@XZ",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let wrapper = memory
+                .read_u64(field(args.rcx, 64)?)
+                .map_err(ExitReason::MemoryFault)?;
+            if wrapper == 0 || args.rdx == 0 || args.rdx == wrapper {
+                return Err(LIMIT);
+            }
+            let implementation = memory.read_u64(wrapper).map_err(ExitReason::MemoryFault)?;
+            if implementation == 0 {
+                return Err(LIMIT);
+            }
+            let state = getloc_state.lock().expect("locale copy lock");
+            let vtable = memory
+                .read_u64(implementation)
+                .map_err(ExitReason::MemoryFault)?;
+            // Only synthesized locale implementations are supported.
+            if state.vftable == 0 || vtable != state.vftable {
+                return Err(LIMIT);
+            }
+            let end = args
+                .rdx
+                .checked_add(8)
+                .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))?;
+            let imp_end = field(implementation, LOCIMP_SIZE)?;
+            let ios_end = field(args.rcx, 72)?;
+            let wrapper_end = field(wrapper, 8)?;
+            if (args.rdx < imp_end && end > implementation)
+                || (args.rdx < ios_end && end > args.rcx)
+                || (args.rdx < wrapper_end && end > wrapper)
+            {
+                return Err(LIMIT);
+            }
+            memory
+                .validate_access(args.rdx, 8, "write")
+                .map_err(ExitReason::MemoryFault)?;
+            let refs = memory
+                .read_u32(field(implementation, REFS)?)
+                .map_err(ExitReason::MemoryFault)?;
+            if refs == 0 || refs == u32::MAX {
+                return Err(LIMIT);
+            }
+            addref(memory, implementation, 1)?;
+            memory
+                .write_u64(args.rdx, implementation)
+                .map_err(ExitReason::MemoryFault)?;
+            Ok(args.rdx)
+        },
+    );
+
     static NEXT_FACET_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     registry.register_with_status(
         MODULE,
@@ -408,7 +476,27 @@ pub(super) fn register(registry: &mut ImportRegistry, shared: Shared) {
     let state = Arc::clone(&shared);
     registry.register_with_status(
         MODULE,
+        "?_Init@locale@std@@CAPEAV_Locimp@12@_N@Z",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            prepare(memory, &state)?;
+            initialize(memory, &state, args.rcx as u8 != 0)
+        },
+    );
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        MODULE,
         GETGLOBAL,
+        ServiceStatus::Partial,
+        move |_, _, memory| {
+            prepare(memory, &state)?;
+            Ok(state.lock().expect("Microsoft locale lock").global)
+        },
+    );
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        MODULE,
+        "?_Getgloballocale@locale@std@@CAPEAV_Locimp@12@XZ",
         ServiceStatus::Partial,
         move |_, _, memory| {
             prepare(memory, &state)?;
@@ -441,6 +529,17 @@ pub(super) fn register(registry: &mut ImportRegistry, shared: Shared) {
     registry.register_with_status(
         MODULE,
         NEW_TRANSPARENT,
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            prepare(memory, &state)?;
+            let mut guard = state.lock().expect("Microsoft locale lock");
+            new_locimp(memory, &mut guard, args.rcx as u8 != 0)
+        },
+    );
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        MODULE,
+        "?_New_Locimp@_Locimp@locale@std@@CAPEAV123@_N@Z",
         ServiceStatus::Partial,
         move |args, _, memory| {
             prepare(memory, &state)?;

@@ -1437,3 +1437,220 @@ fn wave5_msvc_file_open() {
 
     guest.fails(WIDE, &[name, 0x21, 0x10]);
 }
+
+#[test]
+fn wave5b_locale_data() {
+    const IMPORTS: &[(&str, &str)] = &[
+        (
+            "msvcp140.dll",
+            "?id@?$codecvt@DDU_Mbstatet@@@std@@2V0locale@2@A",
+        ),
+        ("msvcp140.dll", "?id@?$ctype@_W@std@@2V0locale@2@A"),
+        ("msvcp140.dll", "?_Id_cnt@id@locale@std@@0HA"),
+    ];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+
+    let a = guest
+        .memory
+        .read_u64(support::import_slot(IMPORTS, 0))
+        .unwrap();
+
+    let b = guest
+        .memory
+        .read_u64(support::import_slot(IMPORTS, 1))
+        .unwrap();
+
+    let c = guest
+        .memory
+        .read_u64(support::import_slot(IMPORTS, 2))
+        .unwrap();
+
+    assert_ne!(a, 0);
+    assert_ne!(b, 0);
+    assert_ne!(c, 0);
+    assert_ne!(a, b);
+    assert_ne!(a, c);
+    assert_ne!(b, c);
+
+    assert_eq!(guest.memory.read_u64(a).unwrap(), 0);
+    assert_eq!(guest.memory.read_u64(b).unwrap(), 0);
+    assert_eq!(guest.memory.read_u32(c).unwrap(), 0);
+
+    guest.memory.write_u64(a, 1).unwrap();
+    guest.memory.write_u64(b, 2).unwrap();
+    guest.memory.write_u32(c, 2).unwrap();
+
+    assert_eq!(guest.memory.read_u64(a).unwrap(), 1);
+    assert_eq!(guest.memory.read_u64(b).unwrap(), 2);
+    assert_eq!(guest.memory.read_u32(c).unwrap(), 2);
+}
+
+#[test]
+fn wave5b_error_mapping() {
+    const WIN: &str = "?_Winerror_map@std@@YAHH@Z";
+    const SYS: &str = "?_Syserror_map@std@@YAPEBDH@Z";
+
+    const IMPORTS: &[(&str, &str)] = &[("msvcp140.dll", WIN), ("msvcp140.dll", SYS)];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+
+    for (input, expected) in [(0, 0), (2, 2), (3, 2), (4, 24), (5, 13), (6, 22)] {
+        assert_eq!(guest.call(WIN, &[input]), expected);
+    }
+
+    let first = guest.call(SYS, &[13]);
+    let second = guest.call(SYS, &[13]);
+    let other = guest.call(SYS, &[22]);
+
+    assert_ne!(first, 0);
+    assert_eq!(first, second);
+    assert_ne!(first, other);
+
+    for (i, byte) in b"permission denied\0".iter().enumerate() {
+        assert_eq!(guest.memory.read_u8(first + i as u64).unwrap(), *byte);
+    }
+
+    guest.fails(WIN, &[0x7FFF]);
+    guest.fails(SYS, &[0x7FFF]);
+}
+
+#[test]
+fn wave5b_wide_stream_state() {
+    const SET: &str = "?setstate@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEAAXH_N@Z";
+
+    const IMPORTS: &[(&str, &str)] = &[("msvcp140.dll", SET)];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let ios = SCRATCH + 0x100;
+
+    guest.memory.write_u32(ios + 16, 1).unwrap();
+    guest.memory.write_u32(ios + 20, 0).unwrap();
+    guest.memory.write_u64(ios + 72, SCRATCH + 0x500).unwrap();
+
+    guest.call(SET, &[ios, 2, 0]);
+
+    assert_eq!(guest.memory.read_u32(ios + 16).unwrap(), 3);
+
+    guest.memory.write_u64(ios + 72, 0).unwrap();
+
+    guest.call(SET, &[ios, 0, 0]);
+
+    assert_eq!(guest.memory.read_u32(ios + 16).unwrap(), 7);
+
+    guest.memory.write_u32(ios + 20, 4).unwrap();
+
+    guest.fails(SET, &[ios, 4, 0]);
+}
+
+#[test]
+fn wave5b_wide_flush_empty_buffer() {
+    const FLUSH: &str = "?flush@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV12@XZ";
+
+    const IMPORTS: &[(&str, &str)] = &[("msvcp140.dll", FLUSH)];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+
+    let stream = SCRATCH + 0x100;
+    let vbtable = SCRATCH + 0x300;
+    let ios = stream + 16;
+
+    guest.memory.write_u64(stream, vbtable).unwrap();
+    guest.memory.write_u32(vbtable + 4, 16).unwrap();
+    guest.memory.write_u64(ios + 72, 0).unwrap();
+
+    assert_eq!(guest.call(FLUSH, &[stream]), stream);
+}
+
+#[test]
+fn wave5c_locale_variants_and_categories() {
+    const INIT: &str = "?_Init@locale@std@@CAPEAV_Locimp@12@_N@Z";
+    const GLOBAL: &str = "?_Getgloballocale@locale@std@@CAPEAV_Locimp@12@XZ";
+    const NEW: &str = "?_New_Locimp@_Locimp@locale@std@@CAPEAV123@_N@Z";
+    const CODECVT: &str =
+        "?_Getcat@?$codecvt@DDU_Mbstatet@@@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z";
+    const CTYPE: &str = "?_Getcat@?$ctype@_W@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z";
+    const IMPORTS: &[(&str, &str)] = &[
+        ("msvcp140.dll", INIT),
+        ("msvcp140.dll", GLOBAL),
+        ("msvcp140.dll", NEW),
+        ("msvcp140.dll", CODECVT),
+        ("msvcp140.dll", CTYPE),
+    ];
+    let mut guest = Guest::new(IMPORTS, &[]);
+    assert_eq!(guest.call(GLOBAL, &[]), 0);
+    let global = guest.call(INIT, &[0]);
+    assert_ne!(global, 0);
+    assert_eq!(guest.call(GLOBAL, &[]), global);
+    let refs = guest.memory.read_u32(global + 8).unwrap();
+    assert_eq!(guest.call(INIT, &[1]), global);
+    assert_eq!(guest.memory.read_u32(global + 8).unwrap(), refs + 1);
+    let created = guest.call(NEW, &[1]);
+    assert_ne!(created, global);
+    assert_eq!(guest.memory.read_u32(created + 8).unwrap(), 1);
+    assert_eq!(guest.memory.read_u8(created + 36).unwrap(), 1);
+    let slot = SCRATCH + 0x100;
+    for symbol in [CODECVT, CTYPE] {
+        assert_eq!(guest.call(symbol, &[0, 0]), 2);
+        guest.memory.write_u64(slot, created).unwrap();
+        assert_eq!(guest.call(symbol, &[slot, 0]), 2);
+        assert_eq!(guest.memory.read_u64(slot).unwrap(), created);
+        guest.memory.write_u64(slot, 0).unwrap();
+        guest.fails(symbol, &[slot, 0]);
+        assert_eq!(guest.memory.read_u64(slot).unwrap(), 0);
+    }
+}
+
+#[test]
+fn wave5c_locale_copy_and_destructor() {
+    const INIT: &str = "?init@?$basic_ios@DU?$char_traits@D@std@@@std@@IEAAXPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@_N@Z";
+    const GET: &str = "?getloc@ios_base@std@@QEBA?AVlocale@2@XZ";
+    const DTOR: &str = "?_Ios_base_dtor@ios_base@std@@CAXPEAV12@@Z";
+    const IMPORTS: &[(&str, &str)] = &[
+        ("msvcp140.dll", INIT),
+        ("msvcp140.dll", GET),
+        ("msvcp140.dll", DTOR),
+    ];
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let ios = SCRATCH + 0x100;
+    let result = SCRATCH + 0x300;
+    guest.call(INIT, &[ios, 0, 0]);
+    let wrapper = guest.memory.read_u64(ios + 64).unwrap();
+    let imp = guest.memory.read_u64(wrapper).unwrap();
+    let refs = guest.memory.read_u32(imp + 8).unwrap();
+    assert_eq!(guest.call(GET, &[ios, result]), result);
+    assert_eq!(guest.memory.read_u64(result).unwrap(), imp);
+    assert_eq!(guest.memory.read_u32(imp + 8).unwrap(), refs + 1);
+    guest.fails(GET, &[ios, wrapper]);
+    assert_eq!(guest.memory.read_u32(imp + 8).unwrap(), refs + 1);
+    guest.call(DTOR, &[ios]);
+    assert_eq!(guest.memory.read_u32(imp + 8).unwrap(), refs);
+    assert_eq!(guest.memory.read_u64(result).unwrap(), imp);
+}
+
+#[test]
+fn wave5c_media_platform_lite_and_clock() {
+    use std::sync::Arc;
+    use xenora_loader::services::{MockClock, ServicesState};
+    const IMPORTS: &[(&str, &str)] = &[
+        ("mfplat.dll", "MFStartup"),
+        ("mfplat.dll", "MFShutdown"),
+        ("mfplat.dll", "MFGetSystemTime"),
+    ];
+    let clock = Arc::new(MockClock::new(0));
+    let mut guest = Guest::with_state(IMPORTS, &[], ServicesState::new(clock.clone()));
+    assert_eq!(guest.call("MFStartup", &[0, 1]) as u32, 0xC00D_36E3);
+    assert_eq!(
+        guest.call("MFStartup", &[0x0002_0070, 2]) as u32,
+        0x8007_0057
+    );
+    guest.fails("MFStartup", &[0x0002_0070, 0]);
+    assert_eq!(guest.call("MFStartup", &[0x0002_0070, 1]), 0);
+    assert_eq!(guest.call("MFStartup", &[0x0002_0070, 1]), 0);
+    let before = guest.call("MFGetSystemTime", &[]);
+    clock.advance(1234);
+    assert_eq!(guest.call("MFGetSystemTime", &[]), before + 1234);
+    assert_eq!(guest.call("MFShutdown", &[]), 0);
+    assert_eq!(guest.call("MFShutdown", &[]), 0);
+    guest.fails("MFShutdown", &[]);
+}

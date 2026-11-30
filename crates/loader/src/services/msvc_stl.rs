@@ -60,6 +60,91 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
 
     let standard_ostreams = Arc::clone(&state.msvc_standard_ostreams);
 
+    // Writable, distinct process-lifetime locale ID cells.
+    // Facet construction itself is not implemented here.
+    for (symbol, size) in [
+        ("?id@?$codecvt@DDU_Mbstatet@@@std@@2V0locale@2@A", 8usize),
+        ("?id@?$ctype@_W@std@@2V0locale@2@A", 8usize),
+        ("?_Id_cnt@id@locale@std@@0HA", 4usize),
+    ] {
+        let address = Mutex::new(None);
+
+        registry.register_data(MODULE, symbol, ServiceStatus::Partial, move |memory| {
+            let mut slot = address.lock().expect("locale ID storage");
+
+            if let Some(existing) = *slot {
+                return Ok(existing);
+            }
+
+            let ptr = memory.map_heap_allocation(PROCESS_HEAP, size)?;
+
+            memory.write_bytes(ptr, &vec![0u8; size])?;
+            *slot = Some(ptr);
+
+            Ok(ptr)
+        });
+    }
+
+    // Supported subset of Windows-to-generic error mappings.
+    registry.register_with_status(
+        MODULE,
+        "?_Winerror_map@std@@YAHH@Z",
+        ServiceStatus::Partial,
+        |args, _, _| {
+            let error = match args.rcx as u32 {
+                0 => 0,
+                2 | 3 => 2,
+                4 => 24,
+                5 => 13,
+                6 => 22,
+                _ => return Err(LIMIT),
+            };
+
+            Ok(error)
+        },
+    );
+
+    // Stable guest pointers for supported generic error messages.
+    // Unknown codes remain outside this partial implementation.
+    let error_strings = Mutex::new(std::collections::BTreeMap::<u32, u64>::new());
+
+    registry.register_with_status(
+        MODULE,
+        "?_Syserror_map@std@@YAPEBDH@Z",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let code = args.rcx as u32;
+
+            if !matches!(code, 2 | 9 | 12 | 13 | 22 | 24 | 28) {
+                return Err(LIMIT);
+            }
+
+            let mut cache = error_strings.lock().expect("MSVC error strings");
+
+            if let Some(&ptr) = cache.get(&code) {
+                return Ok(ptr);
+            }
+
+            let mut bytes = super::crt_files::error_text(code)
+                .to_ascii_lowercase()
+                .into_bytes();
+
+            bytes.push(0);
+
+            let ptr = memory
+                .map_heap_allocation(PROCESS_HEAP, bytes.len())
+                .map_err(ExitReason::MemoryFault)?;
+
+            memory
+                .write_bytes(ptr, &bytes)
+                .map_err(ExitReason::MemoryFault)?;
+
+            cache.insert(code, ptr);
+
+            Ok(ptr)
+        },
+    );
+
     // Microsoft x64 locale::facet has a 32-bit reference count at offset 8.
     // Both calls share a lock so their guest-memory update is indivisible.
     let facet_lock = Arc::new(Mutex::new(()));
@@ -369,6 +454,11 @@ fn register_stream_state(registry: &mut ImportRegistry) {
         (IOS_BASE_SETSTATE_RERAISE, true, false),
         (BASIC_IOS_CLEAR, false, true),
         (BASIC_IOS_SETSTATE, true, true),
+        (
+            "?setstate@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEAAXH_N@Z",
+            true,
+            true,
+        ),
     ] {
         registry.register_with_status(
             MODULE,
@@ -498,54 +588,60 @@ fn register_ostream_flush(
     state: &Arc<ServicesState>,
     streams: Arc<StandardOstreamSlots>,
 ) {
-    let state = Arc::clone(state);
-    registry.register_callback_task(
-        MODULE,
+    for symbol in [
         OSTREAM_FLUSH,
-        ServiceStatus::Partial,
-        move |args, _, memory, _| {
-            let stream = args.rcx;
-            if let Some(file) = standard_ostream_file(&streams, stream) {
-                flush_standard_ostream(&state, memory, stream, file)?;
-                return Ok(CallbackStart::Return(stream));
-            }
-            let vbtable = memory.read_u64(stream).map_err(ExitReason::MemoryFault)?;
-            let displacement = memory
-                .read_u32(field(vbtable, 4)?)
-                .map_err(ExitReason::MemoryFault)? as i32;
-            let ios = stream
-                .checked_add_signed(i64::from(displacement))
-                .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))?;
-            let buffer = memory
-                .read_u64(field(ios, 72)?)
-                .map_err(ExitReason::MemoryFault)?;
-            if buffer == 0 {
-                return Ok(CallbackStart::Return(stream));
-            }
-            let tie = memory
-                .read_u64(field(ios, 80)?)
-                .map_err(ExitReason::MemoryFault)?;
-            let flags = memory
-                .read_u32(field(ios, 24)?)
-                .map_err(ExitReason::MemoryFault)?;
-            // Flushing another tied stream and unit-buffered sentry teardown need
-            // additional nested flush/exception semantics; stop explicitly.
-            if (tie != 0 && tie != stream) || flags & 2 != 0 {
-                return Err(LIMIT);
-            }
-            let entry = stream_virtual(memory, buffer, 1)?;
-            Ok(CallbackStart::Call {
-                task: Box::new(FlushTask {
-                    stream,
-                    ios,
-                    buffer,
-                    phase: FlushPhase::Locked,
-                }),
-                entry,
-                args: [buffer, 0, 0, 0],
-            })
-        },
-    );
+        "?flush@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV12@XZ",
+    ] {
+        let state = Arc::clone(state);
+        let streams = Arc::clone(&streams);
+        registry.register_callback_task(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, _, memory, _| {
+                let stream = args.rcx;
+                if let Some(file) = standard_ostream_file(&streams, stream) {
+                    flush_standard_ostream(&state, memory, stream, file)?;
+                    return Ok(CallbackStart::Return(stream));
+                }
+                let vbtable = memory.read_u64(stream).map_err(ExitReason::MemoryFault)?;
+                let displacement = memory
+                    .read_u32(field(vbtable, 4)?)
+                    .map_err(ExitReason::MemoryFault)? as i32;
+                let ios = stream
+                    .checked_add_signed(i64::from(displacement))
+                    .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))?;
+                let buffer = memory
+                    .read_u64(field(ios, 72)?)
+                    .map_err(ExitReason::MemoryFault)?;
+                if buffer == 0 {
+                    return Ok(CallbackStart::Return(stream));
+                }
+                let tie = memory
+                    .read_u64(field(ios, 80)?)
+                    .map_err(ExitReason::MemoryFault)?;
+                let flags = memory
+                    .read_u32(field(ios, 24)?)
+                    .map_err(ExitReason::MemoryFault)?;
+                // Flushing another tied stream and unit-buffered sentry teardown need
+                // additional nested flush/exception semantics; stop explicitly.
+                if (tie != 0 && tie != stream) || flags & 2 != 0 {
+                    return Err(LIMIT);
+                }
+                let entry = stream_virtual(memory, buffer, 1)?;
+                Ok(CallbackStart::Call {
+                    task: Box::new(FlushTask {
+                        stream,
+                        ios,
+                        buffer,
+                        phase: FlushPhase::Locked,
+                    }),
+                    entry,
+                    args: [buffer, 0, 0, 0],
+                })
+            },
+        );
+    }
 }
 
 const OSTREAM_WRITE: &str =
