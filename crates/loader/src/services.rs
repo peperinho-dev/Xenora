@@ -101,6 +101,7 @@ mod xaudio2_engine;
 mod xaudio2_source;
 mod xaudio2_voice;
 mod xg_linear;
+mod xg_linear_computer;
 mod xinput;
 mod xnetworking;
 
@@ -1392,10 +1393,21 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     graphics::register(registry, &state);
     texture_layout_fixture::register(registry);
     xg_linear::register(registry);
+    xg_linear_computer::register(registry);
     bink_playback_fixture::register(registry, &state);
     audio_hal_fixture::register(registry);
     ffx_loader_public::register(registry);
     d3d_root_blob::register(registry);
+    if registry
+        .service_index("d3d12_xs.dll", "D3D12SerializeVersionedRootSignature")
+        .is_none()
+    {
+        registry.alias(
+            "d3d12_xs.dll",
+            "d3d12.dll",
+            "D3D12SerializeVersionedRootSignature",
+        );
+    }
     gameinput_v0::register(registry, &state);
     crt::register(registry);
     msvc_stl::register_vcruntime_memory(registry);

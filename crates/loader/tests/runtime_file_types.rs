@@ -3320,3 +3320,81 @@ fn wave32_all_missing_slots_reported_without_iat_writes() {
         .collect();
     assert_eq!(before, after);
 }
+
+#[test]
+fn wave34_xg_computer_lifetime() {
+    const X: &str = "xg_xs.dll";
+    const P: &str = "xenora_xg_linear_computer.dll";
+    const IMPORTS: &[(&str, &str)] = &[
+        (X, "XGCreateTextureComputer"),
+        (P, "AddRef"),
+        (P, "Release"),
+        (P, "GetSize"),
+        (P, "GetAlignment"),
+        (P, "GetMipOffset"),
+        (P, "GetTexelOffset"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let d = SCRATCH + 0x100;
+    let out = d + 64;
+    let mut b = [0; 56];
+    b[..4].copy_from_slice(&2u32.to_le_bytes());
+    b[16..24].copy_from_slice(&65u64.to_le_bytes());
+    b[24..28].copy_from_slice(&1u32.to_le_bytes());
+    b[28..30].copy_from_slice(&1u16.to_le_bytes());
+    b[30..32].copy_from_slice(&1u16.to_le_bytes());
+    b[32..36].copy_from_slice(&28u32.to_le_bytes());
+    b[36..40].copy_from_slice(&1u32.to_le_bytes());
+    b[44..48].copy_from_slice(&0x100u32.to_le_bytes());
+    g.memory.write_bytes(d, &b).unwrap();
+    assert_eq!(g.call("XGCreateTextureComputer", &[d, out]), 0);
+    let object = g.u64_at(out);
+    assert_ne!(object, 0);
+    assert_eq!(g.u64_at(object), object + 8);
+    assert_eq!(g.call("GetSize", &[object]), 512);
+    assert_eq!(g.call("GetAlignment", &[object]), 256);
+    assert_eq!(g.call("GetMipOffset", &[object, 0, 0]), 0);
+    assert_eq!(
+        g.call("GetTexelOffset", &[object, 0, 0, 64, 0, 0, 0, 0]),
+        256
+    );
+    assert_eq!(g.call("AddRef", &[object]), 2);
+    assert_eq!(g.call("Release", &[object]), 1);
+    assert_eq!(g.call("Release", &[object]), 0);
+    g.memory.write_u32(d + 44, 0x105).unwrap();
+    assert_eq!(g.call("XGCreateTextureComputer", &[d, out]), 0x80004001);
+    assert_eq!(g.u64_at(out), 0);
+}
+#[test]
+fn wave34_console_root_blob_common_subset() {
+    const S: &str = "D3D12SerializeVersionedRootSignature";
+    const P: &str = "xenora_d3d_blob.dll";
+    let mut g = Guest::new(
+        &[
+            ("d3d12_xs.dll", S),
+            (P, "BlobGetBufferSize"),
+            (P, "BlobGetBufferPointer"),
+            (P, "BlobRelease"),
+        ],
+        &[],
+    );
+    let d = SCRATCH + 0x100;
+    let out = d + 64;
+    let err = out + 8;
+    g.memory.write_bytes(d, &[0; 48]).unwrap();
+    g.memory.write_u32(d, 1).unwrap();
+    assert_eq!(g.call(S, &[d, out, err]), 0);
+    let obj = g.u64_at(out);
+    assert_eq!(g.u64_at(err), 0);
+    assert_eq!(g.call("BlobGetBufferSize", &[obj]), 68);
+    let data = g.call("BlobGetBufferPointer", &[obj]);
+    assert_eq!(g.u32_at(data), 0x43425844);
+    assert_eq!(g.call("BlobRelease", &[obj]), 0);
+    g.memory.write_u32(d + 40, 0x03000000).unwrap();
+    assert_eq!(g.call(S, &[d, out, err]), 0x80070057);
+    assert_eq!(g.u64_at(out), 0);
+    let error = g.u64_at(err);
+    if error != 0 {
+        assert_eq!(g.call("BlobRelease", &[error]), 0);
+    }
+}

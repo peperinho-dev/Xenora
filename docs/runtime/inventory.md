@@ -12,15 +12,15 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 1718 |
+| Canonical services | 1731 |
 | Typed registry services | 361 |
-| Manual code registrations | 1357 |
-| Canonical libraries | 57 |
+| Manual code registrations | 1370 |
+| Canonical libraries | 58 |
 | Implemented | 326 |
-| Partial | 1319 |
+| Partial | 1332 |
 | Stub | 73 |
 | Data-import services | 23 |
-| Aliases of every kind | 1116 |
+| Aliases of every kind | 1117 |
 | API-set aliases | 901 |
 | Ordinal aliases | 35 |
 | Statuses never explicitly set | 78 |
@@ -81,7 +81,8 @@ independent acceptance or compatibility claims.
 | <code>xenora_msvcp140_vtables.dll</code> | <code>xenora-fixture</code> | 9 | 0 | 9 | 0 | 0 | 9 | 0 | 0 |
 | <code>xenora_texture_layout_fixture.dll</code> | <code>xenora-fixture</code> | 4 | 0 | 4 | 0 | 4 | 0 | 0 | 0 |
 | <code>xenora_xaudio2.dll</code> | <code>xenora-fixture</code> | 43 | 0 | 43 | 0 | 0 | 43 | 0 | 0 |
-| <code>xg_xs.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>xenora_xg_linear_computer.dll</code> | <code>xenora-fixture</code> | 12 | 0 | 12 | 0 | 0 | 12 | 0 | 0 |
+| <code>xg_xs.dll</code> | <code>other</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
 | <code>xgameruntime.dll</code> | <code>xbox-gaming</code> | 22 | 0 | 22 | 0 | 6 | 16 | 0 | 0 |
 | <code>xinput1_3.dll</code> | <code>other</code> | 8 | 0 | 8 | 0 | 0 | 8 | 0 | 0 |
 | <code>xinput1_4.dll</code> | <code>other</code> | 8 | 0 | 8 | 0 | 0 | 8 | 0 | 0 |
@@ -98,7 +99,7 @@ metadata, are in `inventory.json`.
 | --- | --- |
 | API-set | 901 |
 | Ordinal | 35 |
-| Other module | 180 |
+| Other module | 181 |
 
 Every API-set, module and ordinal alias is listed in `inventory.json`.
 
