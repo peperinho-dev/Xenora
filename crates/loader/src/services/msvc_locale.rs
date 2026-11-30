@@ -99,6 +99,10 @@ pub(super) struct LocaleState {
     /// Guest memory for the literal names `"C"` and `"*"`.
     name_c: u64,
     name_star: u64,
+    /// Next facet ID for `std::locale::id::operator size_t()`.
+    /// Allocated per-process under the locale lock for concurrent initialization safety.
+    /// Guarded against overflow with wrapping reset to 1.
+    next_facet_id: u64,
 }
 
 impl LocaleState {
@@ -111,6 +115,7 @@ impl LocaleState {
             entries: [0; 3],
             name_c: 0,
             name_star: 0,
+            next_facet_id: 1,
         }
     }
 }
@@ -326,6 +331,40 @@ fn prepare(memory: &mut GuestMemory, shared: &Shared) -> Result<(), ExitReason> 
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, shared: Shared) {
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        MODULE,
+        "??Bid@locale@std@@QEAA_KXZ",
+        ServiceStatus::Implemented,
+        move |args, _, memory| {
+            // Read the existing ID from the guest-owned locale::id object.
+            // The pointer (args.rcx) must point to valid, writable memory.
+            let id = memory.read_u64(args.rcx).map_err(ExitReason::MemoryFault)?;
+            if id != 0 {
+                // ID already allocated; return the existing value.
+                return Ok(id);
+            }
+            // Acquire the locale lock for concurrent initialization safety.
+            let mut guard = state.lock().expect("Microsoft locale lock");
+            // Allocate the next facet ID, guarding against overflow.
+            let allocated = if guard.next_facet_id == 0 {
+                // Counter has wrapped; reset to start a new sequence.
+                guard.next_facet_id = 1;
+                1
+            } else {
+                let next = guard.next_facet_id;
+                // Increment and wrap on overflow, starting a new sequence at 1.
+                let (new_id, overflowed) = next.overflowing_add(1);
+                guard.next_facet_id = if overflowed { 1 } else { new_id };
+                next
+            };
+            // Write the allocated ID back to the guest-owned object.
+            memory
+                .write_u64(args.rcx, allocated)
+                .map_err(ExitReason::MemoryFault)?;
+            Ok(allocated)
+        },
+    );
     registry.register_with_status(
         VTABLE_MODULE,
         DELETING_DTOR,

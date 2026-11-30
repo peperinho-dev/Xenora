@@ -402,6 +402,7 @@ fn format_float_parts(val: f64, flags: u32, precision: usize) -> (String, String
     (prefix, body)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_padded(
     memory: &mut GuestMemory,
     ostream: u64,
