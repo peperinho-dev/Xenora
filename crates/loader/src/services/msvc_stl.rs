@@ -183,6 +183,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     register_ostream_write(registry, state, Arc::clone(&standard_ostreams));
     register_ostream_put(registry);
     register_istream_input(registry);
+    register_wave9_streams(registry);
     register_stream_state(registry);
     // x64 ios_base stores its iostate after the vptr and _Stdstr. These
     // accessors inspect only that field; construction remains unsupported.
@@ -1394,4 +1395,236 @@ pub(super) fn init_dtor_typed(
         }
     }
     Ok(0)
+}
+
+// Wave 9: bounded Microsoft x64 stream/facet wrappers. Guest virtual methods
+// perform actual I/O; no host-side stream or fabricated successful transfer.
+fn wave9_ios(memory: &GuestMemory, stream: u64) -> Result<u64, ExitReason> {
+    let table = memory.read_u64(stream).map_err(ExitReason::MemoryFault)?;
+    let offset = memory
+        .read_u32(field(table, 4)?)
+        .map_err(ExitReason::MemoryFault)? as i32;
+    stream
+        .checked_add_signed(i64::from(offset))
+        .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))
+}
+
+struct Wave9Sync {
+    ios: u64,
+}
+impl CallbackTask for Wave9Sync {
+    fn resume(
+        &mut self,
+        result: u64,
+        _: u64,
+        memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        if result as u32 == u32::MAX {
+            merge_state(memory, self.ios, 4)?;
+        }
+        Ok(CallbackStep::Return(0))
+    }
+}
+
+struct Wave9FacetBool;
+impl CallbackTask for Wave9FacetBool {
+    fn resume(
+        &mut self,
+        result: u64,
+        _: u64,
+        _: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        Ok(CallbackStep::Return(u64::from(result as u8 != 0)))
+    }
+}
+
+struct Wave9Read {
+    stream: u64,
+    ios: u64,
+    buffer: u64,
+    target: u64,
+    count: u64,
+    phase: u8,
+}
+impl Wave9Read {
+    fn unlock(&mut self, memory: &GuestMemory) -> Result<CallbackStep, ExitReason> {
+        self.phase = 2;
+        Ok(CallbackStep::Call {
+            entry: stream_virtual(memory, self.buffer, 2)?,
+            args: [self.buffer, 0, 0, 0],
+        })
+    }
+}
+impl CallbackTask for Wave9Read {
+    fn resume(
+        &mut self,
+        result: u64,
+        _: u64,
+        memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        match self.phase {
+            0 => {
+                if read_state(memory, self.ios)? != 0 {
+                    merge_state(memory, self.ios, 2)?;
+                    return self.unlock(memory);
+                }
+                if self.count == 0 {
+                    return self.unlock(memory);
+                }
+                self.phase = 1;
+                Ok(CallbackStep::Call {
+                    entry: stream_virtual(memory, self.buffer, 8)?,
+                    args: [self.buffer, self.target, self.count, 0],
+                })
+            }
+            1 => {
+                if result > self.count {
+                    return Err(LIMIT);
+                }
+                memory
+                    .write_u64(field(self.stream, 8)?, result)
+                    .map_err(ExitReason::MemoryFault)?;
+                if result != self.count {
+                    merge_state(memory, self.ios, 3)?;
+                }
+                self.unlock(memory)
+            }
+            2 => Ok(CallbackStep::Return(self.stream)),
+            _ => Err(LIMIT),
+        }
+    }
+}
+
+fn register_wave9_streams(registry: &mut ImportRegistry) {
+    // _Osfx is the unitbuf epilogue, not a second sentry or flush operation.
+    // The caller owns any stream-buffer lock. Exception propagation through
+    // callbacks is not modeled; throwing masks are explicit boundaries.
+    for symbol in [
+        "?_Osfx@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAXXZ",
+        "?_Osfx@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAXXZ",
+    ] {
+        registry.register_callback_task(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            |args, _, memory, _| {
+                let ios = wave9_ios(memory, args.rcx)?;
+                let flags = memory
+                    .read_u32(field(ios, 24)?)
+                    .map_err(ExitReason::MemoryFault)?;
+                if read_state(memory, ios)? != 0 || flags & 2 == 0 {
+                    return Ok(CallbackStart::Return(0));
+                }
+                let mask = memory
+                    .read_u32(field(ios, 20)?)
+                    .map_err(ExitReason::MemoryFault)?;
+                let buffer = memory
+                    .read_u64(field(ios, 72)?)
+                    .map_err(ExitReason::MemoryFault)?;
+                if mask != 0 || buffer == 0 {
+                    return Err(LIMIT);
+                }
+                Ok(CallbackStart::Call {
+                    task: Box::new(Wave9Sync { ios }),
+                    entry: stream_virtual(memory, buffer, 13)?,
+                    args: [buffer, 0, 0, 0],
+                })
+            },
+        );
+    }
+    // The input sentry prefix without tie flushing or locale whitespace
+    // classification. Noskip and skipws-disabled callers are supported.
+    registry.register_with_status(
+        MODULE,
+        "?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z",
+        ServiceStatus::Partial,
+        |args, _, memory| {
+            let ios = wave9_ios(memory, args.rcx)?;
+            let mask = memory
+                .read_u32(field(ios, 20)?)
+                .map_err(ExitReason::MemoryFault)?;
+            if mask != 0 {
+                return Err(LIMIT);
+            }
+            if read_state(memory, ios)? != 0 {
+                merge_state(memory, ios, 2)?;
+                return Ok(0);
+            }
+            let flags = memory
+                .read_u32(field(ios, 24)?)
+                .map_err(ExitReason::MemoryFault)?;
+            let tie = memory
+                .read_u64(field(ios, 80)?)
+                .map_err(ExitReason::MemoryFault)?;
+            let buffer = memory
+                .read_u64(field(ios, 72)?)
+                .map_err(ExitReason::MemoryFault)?;
+            if tie != 0 || buffer == 0 || (args.rdx as u8 == 0 && flags & 1 != 0) {
+                return Err(LIMIT);
+            }
+            Ok(1)
+        },
+    );
+    // basic_istream::read uses the guest xsgetn virtual method. Maintain
+    // gcount and EOF/fail bits, and balance the sentry's lock on normal paths.
+    registry.register_callback_task(
+        MODULE,
+        "?read@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@PEAD_J@Z",
+        ServiceStatus::Partial,
+        |args, _, memory, _| {
+            let stream = args.rcx;
+            let ios = wave9_ios(memory, stream)?;
+            let buffer = memory
+                .read_u64(field(ios, 72)?)
+                .map_err(ExitReason::MemoryFault)?;
+            let tie = memory
+                .read_u64(field(ios, 80)?)
+                .map_err(ExitReason::MemoryFault)?;
+            let mask = memory
+                .read_u32(field(ios, 20)?)
+                .map_err(ExitReason::MemoryFault)?;
+            if tie != 0 || mask != 0 || args.r8 > (1 << 20) {
+                return Err(LIMIT);
+            }
+            if read_state(memory, ios)? == 0 && buffer != 0 && args.r8 != 0 {
+                memory
+                    .validate_access(args.rdx, args.r8 as usize, "write")
+                    .map_err(ExitReason::MemoryFault)?;
+            }
+            memory
+                .write_u64(field(stream, 8)?, 0)
+                .map_err(ExitReason::MemoryFault)?;
+            if buffer == 0 {
+                merge_state(memory, ios, 2)?;
+                return Ok(CallbackStart::Return(stream));
+            }
+            Ok(CallbackStart::Call {
+                task: Box::new(Wave9Read {
+                    stream,
+                    ios,
+                    buffer,
+                    target: args.rdx,
+                    count: args.r8,
+                    phase: 0,
+                }),
+                entry: stream_virtual(memory, buffer, 1)?,
+                args: [buffer, 0, 0, 0],
+            })
+        },
+    );
+    // codecvt_base has the three inherited facet slots (deleting destructor,
+    // Incref, Decref); its first new virtual method is do_always_noconv.
+    // Preserve overrides by calling the guest instead of returning a constant.
+    registry.register_callback_task(
+        MODULE,
+        "?always_noconv@codecvt_base@std@@QEBA_NXZ",
+        ServiceStatus::Partial,
+        |args, _, memory, _| {
+            Ok(CallbackStart::Call {
+                task: Box::new(Wave9FacetBool),
+                entry: stream_virtual(memory, args.rcx, 3)?,
+                args: [args.rcx, 0, 0, 0],
+            })
+        },
+    );
 }

@@ -2058,3 +2058,68 @@ fn wave8_purecall_handler_and_terminal_path() {
         xenora_loader::cpu::ExitReason::ProcessExit(3)
     );
 }
+
+#[test]
+fn wave9_stream_read_prefix_and_epilogue() {
+    const READ: &str = "?read@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@PEAD_J@Z";
+    const PREFIX: &str = "?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z";
+    const NARROW: &str = "?_Osfx@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAXXZ";
+    const WIDE: &str = "?_Osfx@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAXXZ";
+    const FACET: &str = "?always_noconv@codecvt_base@std@@QEBA_NXZ";
+    const IMPORTS: &[(&str, &str)] = &[
+        ("msvcp140.dll", READ),
+        ("msvcp140.dll", PREFIX),
+        ("msvcp140.dll", NARROW),
+        ("msvcp140.dll", WIDE),
+        ("msvcp140.dll", FACET),
+    ];
+    // Independently authored guest callbacks: no-op lock/unlock, a read
+    // that writes one byte, sync failure, and true facet query.
+    let routines = [
+        vec![0x31, 0xc0, 0xc3],
+        vec![0xc6, 0x02, 0x41, 0xb8, 1, 0, 0, 0, 0xc3],
+        vec![0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3],
+        vec![0xb8, 1, 0, 0, 0, 0xc3],
+    ];
+    let mut guest = Guest::new(IMPORTS, &routines);
+    let stream = SCRATCH + 0x100;
+    let ios = stream + 0x20;
+    let vb = SCRATCH + 0x200;
+    let buffer = SCRATCH + 0x300;
+    let table = SCRATCH + 0x400;
+    let output = SCRATCH + 0x600;
+    guest.memory.write_u64(stream, vb).unwrap();
+    guest.memory.write_u32(vb + 4, 0x20).unwrap();
+    guest.memory.write_u64(ios + 72, buffer).unwrap();
+    guest.memory.write_u64(buffer, table).unwrap();
+    for (slot, routine) in [(1, 0), (2, 0), (3, 3), (8, 1), (13, 2)] {
+        guest
+            .memory
+            .write_u64(table + slot * 8, support::routine(routine))
+            .unwrap();
+    }
+    assert_eq!(guest.call(PREFIX, &[stream, 1]), 1);
+    assert_eq!(guest.call(READ, &[stream, output, 1]), stream);
+    assert_eq!(guest.u64_at(stream + 8), 1);
+    assert_eq!(guest.memory.read_u8(output).unwrap(), b'A');
+    assert_eq!(guest.u32_at(ios + 16), 0);
+    assert_eq!(guest.call(READ, &[stream, output, 2]), stream);
+    assert_eq!(guest.u64_at(stream + 8), 1);
+    assert_eq!(guest.u32_at(ios + 16), 3);
+    assert_eq!(guest.call(PREFIX, &[stream, 1]), 0);
+    for symbol in [NARROW, WIDE] {
+        guest.memory.write_u32(ios + 16, 0).unwrap();
+        guest.memory.write_u32(ios + 24, 0).unwrap();
+        guest.call(symbol, &[stream]);
+        assert_eq!(guest.u32_at(ios + 16), 0);
+        guest.memory.write_u32(ios + 24, 2).unwrap();
+        guest.call(symbol, &[stream]);
+        assert_eq!(guest.u32_at(ios + 16), 4);
+    }
+    assert_eq!(guest.call(FACET, &[buffer]), 1);
+    guest
+        .memory
+        .write_u64(table + 3 * 8, support::routine(0))
+        .unwrap();
+    assert_eq!(guest.call(FACET, &[buffer]), 0);
+}
