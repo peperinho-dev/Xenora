@@ -2123,3 +2123,52 @@ fn wave9_stream_read_prefix_and_epilogue() {
         .unwrap();
     assert_eq!(guest.call(FACET, &[buffer]), 0);
 }
+
+#[test]
+fn wave10_wide_facet_dispatch() {
+    const W: &str = "?widen@?$ctype@_W@std@@QEBA_WD@Z";
+    const IMPORTS: &[(&str, &str)] = &[("msvcp140.dll", W)];
+    // The guest returns 0x1234 rather than doing an ASCII identity mapping.
+    let mut guest = Guest::new(IMPORTS, &[vec![0xb8, 0x34, 0x12, 0, 0, 0xc3]]);
+    let object = SCRATCH + 0x100;
+    let table = SCRATCH + 0x200;
+    guest.memory.write_u64(object, table).unwrap();
+    guest
+        .memory
+        .write_u64(table + 11 * 8, support::routine(0))
+        .unwrap();
+    assert_eq!(guest.call(W, &[object, 65]), 0x1234);
+    guest.fails(W, &[0, 65]);
+}
+
+#[test]
+fn wave10_bufferless_locale_replacement() {
+    const INIT: &str = "?_Init@locale@std@@CAPEAV_Locimp@12@_N@Z";
+    const NEW: &str = "?_New_Locimp@_Locimp@locale@std@@CAPEAV123@_N@Z";
+    const IMBUE: &str = "?imbue@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAA?AVlocale@2@AEBV32@@Z";
+    const IMPORTS: &[(&str, &str)] = &[
+        ("msvcp140.dll", INIT),
+        ("msvcp140.dll", NEW),
+        ("msvcp140.dll", IMBUE),
+    ];
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let old = guest.call(INIT, &[1]);
+    let new = guest.call(NEW, &[0]);
+    let ios = SCRATCH + 0x100;
+    let wrapper = SCRATCH + 0x200;
+    let incoming = SCRATCH + 0x210;
+    let result = SCRATCH + 0x220;
+    guest.memory.write_u64(ios + 64, wrapper).unwrap();
+    guest.memory.write_u64(wrapper, old).unwrap();
+    guest.memory.write_u64(incoming, new).unwrap();
+    let old_refs = guest.memory.read_u32(old + 8).unwrap();
+    let new_refs = guest.memory.read_u32(new + 8).unwrap();
+    assert_eq!(guest.call(IMBUE, &[ios, result, incoming]), result);
+    assert_eq!(guest.memory.read_u64(result).unwrap(), old);
+    assert_eq!(guest.memory.read_u64(wrapper).unwrap(), new);
+    assert_eq!(guest.memory.read_u32(old + 8).unwrap(), old_refs);
+    assert_eq!(guest.memory.read_u32(new + 8).unwrap(), new_refs + 1);
+    guest.memory.write_u64(ios + 72, SCRATCH + 0x400).unwrap();
+    guest.fails(IMBUE, &[ios, result, incoming]);
+    assert_eq!(guest.memory.read_u32(new + 8).unwrap(), new_refs + 1);
+}

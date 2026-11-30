@@ -1467,6 +1467,11 @@ pub(crate) fn register(registry: &mut ImportRegistry) {
             Ok(handler)
         },
     );
+    registry.alias(
+        "api-ms-win-core-rtlsupport-l1-1-0.dll",
+        KERNEL32,
+        "RtlVirtualUnwind",
+    );
 }
 
 #[cfg(test)]
@@ -1474,6 +1479,19 @@ mod tests {
     //! Expected values are worked by hand from the unwind rules on the public
     //! x64 exception-handling page, not taken from a run.
     use super::*;
+
+    #[test]
+    fn wave10_unwind_api_alias_resolves_to_same_service() {
+        let mut registry = ImportRegistry::new();
+        register(&mut registry);
+        let canonical = registry.service_index(KERNEL32, "RtlVirtualUnwind");
+        assert!(canonical.is_some());
+        assert_eq!(
+            registry.service_index("api-ms-win-core-rtlsupport-l1-1-0.dll", "RtlVirtualUnwind"),
+            canonical
+        );
+    }
+
     use crate::memory::MemoryPermissions;
 
     const BASE: u64 = 0x1_4000_0000;

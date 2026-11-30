@@ -12,16 +12,16 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 1459 |
+| Canonical services | 1461 |
 | Typed registry services | 361 |
-| Manual code registrations | 1098 |
+| Manual code registrations | 1100 |
 | Canonical libraries | 40 |
 | Implemented | 322 |
-| Partial | 1137 |
+| Partial | 1139 |
 | Stub | 0 |
 | Data-import services | 23 |
-| Aliases of every kind | 1112 |
-| API-set aliases | 897 |
+| Aliases of every kind | 1113 |
+| API-set aliases | 898 |
 | Ordinal aliases | 35 |
 | Statuses never explicitly set | 78 |
 | Duplicate canonical registrations | 0 |
@@ -49,7 +49,7 @@ independent acceptance or compatibility claims.
 | <code>libstdc++-6.dll</code> | <code>c++-support</code> | 18 | 3 | 15 | 0 | 15 | 3 | 0 | 0 |
 | <code>libwinpthread-1.dll</code> | <code>c++-support</code> | 8 | 0 | 8 | 0 | 4 | 4 | 0 | 0 |
 | <code>mfplat.dll</code> | <code>other</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
-| <code>msvcp140.dll</code> | <code>other</code> | 270 | 34 | 236 | 12 | 51 | 219 | 0 | 0 |
+| <code>msvcp140.dll</code> | <code>other</code> | 272 | 34 | 238 | 12 | 51 | 221 | 0 | 0 |
 | <code>msvcp140_2.dll</code> | <code>other</code> | 12 | 0 | 12 | 0 | 2 | 10 | 0 | 0 |
 | <code>msvcp140_atomic_wait.dll</code> | <code>other</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
 | <code>msvcp140_codecvt_ids.dll</code> | <code>other</code> | 4 | 0 | 4 | 4 | 0 | 4 | 0 | 0 |
@@ -79,7 +79,7 @@ metadata, are in `inventory.json`.
 
 | Alias kind | Count |
 | --- | --- |
-| API-set | 897 |
+| API-set | 898 |
 | Ordinal | 35 |
 | Other module | 180 |
 

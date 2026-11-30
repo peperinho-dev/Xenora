@@ -326,6 +326,101 @@ fn prepare(memory: &mut GuestMemory, shared: &Shared) -> Result<(), ExitReason> 
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, shared: Shared) {
+    // Bounded basic_ios::imbue: no streambuf or registered event callbacks.
+    // The old wrapper's reference transfers to the returned locale; the
+    // installed locale gains a reference. Other paths require pubimbue and
+    // event dispatch and deliberately remain unsupported.
+    let imbue_state = Arc::clone(&shared);
+    registry.register_with_status(
+        MODULE,
+        "?imbue@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAA?AVlocale@2@AEBV32@@Z",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let (ios, result, incoming) = (args.rcx, args.rdx, args.r8);
+            if ios == 0 || result == 0 || incoming == 0 {
+                return Err(LIMIT);
+            }
+            memory
+                .validate_access(ios, 96, "read")
+                .map_err(ExitReason::MemoryFault)?;
+            if memory
+                .read_u64(field(ios, 56)?)
+                .map_err(ExitReason::MemoryFault)?
+                != 0
+                || memory
+                    .read_u64(field(ios, 72)?)
+                    .map_err(ExitReason::MemoryFault)?
+                    != 0
+            {
+                return Err(LIMIT);
+            }
+            let wrapper = memory
+                .read_u64(field(ios, 64)?)
+                .map_err(ExitReason::MemoryFault)?;
+            if wrapper == 0 {
+                return Err(LIMIT);
+            }
+            let old = memory.read_u64(wrapper).map_err(ExitReason::MemoryFault)?;
+            let new = memory.read_u64(incoming).map_err(ExitReason::MemoryFault)?;
+            if old == 0 || new == 0 {
+                return Err(LIMIT);
+            }
+            let guard = imbue_state.lock().expect("locale imbue lock");
+            if guard.vftable == 0 {
+                return Err(LIMIT);
+            }
+            for object in [old, new] {
+                if memory.read_u64(object).map_err(ExitReason::MemoryFault)? != guard.vftable
+                    || memory
+                        .read_u32(field(object, REFS)?)
+                        .map_err(ExitReason::MemoryFault)?
+                        == 0
+                {
+                    return Err(LIMIT);
+                }
+            }
+            let result_end = field(result, 8)?;
+            let wrapper_end = field(wrapper, 8)?;
+            for (base, size) in [
+                (ios, 96),
+                (wrapper, 8),
+                (incoming, 8),
+                (old, LOCIMP_SIZE),
+                (new, LOCIMP_SIZE),
+            ] {
+                if result < field(base, size)? && result_end > base {
+                    return Err(LIMIT);
+                }
+            }
+            // Reject corrupted wrapper pointers overlapping the object or implementations.
+            for (base, size) in [(ios, 96), (old, LOCIMP_SIZE), (new, LOCIMP_SIZE)] {
+                if wrapper < field(base, size)? && wrapper_end > base {
+                    return Err(LIMIT);
+                }
+            }
+            memory
+                .validate_access(result, 8, "write")
+                .map_err(ExitReason::MemoryFault)?;
+            memory
+                .validate_access(wrapper, 8, "write")
+                .map_err(ExitReason::MemoryFault)?;
+            let refs = memory
+                .read_u32(field(new, REFS)?)
+                .map_err(ExitReason::MemoryFault)?;
+            if refs == u32::MAX {
+                return Err(LIMIT);
+            }
+            addref(memory, new, 1)?;
+            memory
+                .write_u64(result, old)
+                .map_err(ExitReason::MemoryFault)?;
+            memory
+                .write_u64(wrapper, new)
+                .map_err(ExitReason::MemoryFault)?;
+            Ok(result)
+        },
+    );
+
     for symbol in [
         "?_Getcat@?$codecvt@DDU_Mbstatet@@@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z",
         "?_Getcat@?$ctype@_W@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z",

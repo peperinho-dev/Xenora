@@ -184,6 +184,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     register_ostream_put(registry);
     register_istream_input(registry);
     register_wave9_streams(registry);
+    register_wave10_widen(registry);
     register_stream_state(registry);
     // x64 ios_base stores its iostate after the vptr and _Stdstr. These
     // accessors inspect only that field; construction remains unsupported.
@@ -1624,6 +1625,35 @@ fn register_wave9_streams(registry: &mut ImportRegistry) {
                 task: Box::new(Wave9FacetBool),
                 entry: stream_virtual(memory, args.rcx, 3)?,
                 args: [args.rcx, 0, 0, 0],
+            })
+        },
+    );
+}
+
+// MSVC ctype<wchar_t>: three inherited facet entries, followed by eight
+// classification/case conversion virtuals. Single-character do_widen is slot
+// 11. Dispatch to the guest, retaining its own locale behavior.
+struct Wave10Widen;
+impl CallbackTask for Wave10Widen {
+    fn resume(
+        &mut self,
+        result: u64,
+        _: u64,
+        _: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        Ok(CallbackStep::Return(u64::from(result as u16)))
+    }
+}
+fn register_wave10_widen(registry: &mut ImportRegistry) {
+    registry.register_callback_task(
+        MODULE,
+        "?widen@?$ctype@_W@std@@QEBA_WD@Z",
+        ServiceStatus::Partial,
+        |args, _, memory, _| {
+            Ok(CallbackStart::Call {
+                task: Box::new(Wave10Widen),
+                entry: stream_virtual(memory, args.rcx, 11)?,
+                args: [args.rcx, args.rdx & 0xff, 0, 0],
             })
         },
     );
