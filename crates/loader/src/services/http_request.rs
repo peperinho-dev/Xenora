@@ -74,6 +74,7 @@ struct Call {
     body: Blob,
     headers: Vec<Header>,
     tracing: bool,
+    response: Response,
 }
 impl Call {
     fn new(memory: &mut GuestMemory, settings: Settings) -> Result<Self, ExitReason> {
@@ -93,12 +94,14 @@ impl Call {
             body: Blob::default(),
             headers: Vec::new(),
             tracing: true,
+            response: Response::default(),
         })
     }
     fn release(&self, memory: &mut GuestMemory) {
         self.method.release(memory);
         self.url.release(memory);
         self.body.release(memory);
+        self.response.release(memory);
         for h in &self.headers {
             h.name.release(memory);
             h.value.release(memory);
@@ -161,6 +164,7 @@ fn token(bytes: &[u8]) -> bool {
 
 pub(super) fn register(registry: &mut ImportRegistry) {
     let shared = Arc::new(Mutex::new(Client::default()));
+    register_response(registry, &shared);
     // Lifecycle plus the explicitly supported, pre-transport request surface.
     let state = Arc::clone(&shared);
     registry.register_with_status(
@@ -576,6 +580,340 @@ pub(super) fn register(registry: &mut ImportRegistry) {
                 return Ok(INVALID);
             }
             w32(memory, args.rcx, 0)?;
+            Ok(0)
+        },
+    );
+}
+
+// Response values are supplied by a guest-side synthetic provider only.
+#[derive(Default)]
+struct Response {
+    body: Blob,
+    message: Blob,
+    headers: Vec<Header>,
+    status: u32,
+    network_error: u32,
+    platform_error: u32,
+}
+impl Response {
+    fn release(&self, memory: &mut GuestMemory) {
+        self.body.release(memory);
+        self.message.release(memory);
+        for header in &self.headers {
+            header.name.release(memory);
+            header.value.release(memory);
+        }
+    }
+}
+
+fn register_response(registry: &mut ImportRegistry, shared: &Arc<Mutex<Client>>) {
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCIsInitialized",
+        ServiceStatus::Partial,
+        move |_, _, _| {
+            Ok(u64::from(
+                state.lock().expect("HTTP state").initialized != 0,
+            ))
+        },
+    );
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallGetId",
+        ServiceStatus::Partial,
+        move |args, _, _| {
+            let s = state.lock().expect("HTTP state");
+            Ok(if s.calls.contains_key(&args.rcx) {
+                args.rcx - 0x4843_0000_0000
+            } else {
+                0
+            })
+        },
+    );
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallResponseSetStatusCode",
+        ServiceStatus::Partial,
+        move |args, _, _| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            c.response.status = args.rdx as u32;
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallResponseSetNetworkErrorCode",
+        ServiceStatus::Partial,
+        move |args, _, _| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            c.response.network_error = args.rdx as u32;
+            c.response.platform_error = args.r8 as u32;
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallResponseGetNetworkErrorCode",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if !output(memory, args.rdx, 4)? || !output(memory, args.r8, 4)? {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            w32(memory, args.rdx, c.response.network_error)?;
+            w32(memory, args.r8, c.response.platform_error)?;
+            Ok(0)
+        },
+    );
+    for (name, headers) in [
+        ("HCHttpCallResponseGetStatusCode", false),
+        ("HCHttpCallResponseGetNumHeaders", true),
+    ] {
+        let state = Arc::clone(shared);
+        registry.register_with_status(DLL, name, ServiceStatus::Partial, move |args, _, memory| {
+            if !output(memory, args.rdx, 4)? {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            w32(
+                memory,
+                args.rdx,
+                if headers {
+                    c.response.headers.len() as u32
+                } else {
+                    c.response.status
+                },
+            )?;
+            Ok(0)
+        });
+    }
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallResponseSetPlatformNetworkErrorMessage",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let Some(bytes) = string(memory, args.rdx, MAX_TEXT)? else {
+                return Ok(INVALID);
+            };
+            let blob = Blob::create(memory, &bytes, true)?;
+            c.response.message.release(memory);
+            c.response.message = blob;
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallResponseSetResponseBodyBytes",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            if args.r8 > MAX_BODY as u64 || (args.r8 != 0 && args.rdx == 0) {
+                return Ok(INVALID);
+            }
+            let mut bytes = vec![0; args.r8 as usize];
+            if !bytes.is_empty() {
+                memory
+                    .read_bytes(args.rdx, &mut bytes)
+                    .map_err(ExitReason::MemoryFault)?;
+            }
+            let blob = Blob::create(memory, &bytes, true)?;
+            c.response.body.release(memory);
+            c.response.body = blob;
+            Ok(0)
+        },
+    );
+    for (name, body) in [
+        ("HCHttpCallResponseGetResponseString", true),
+        ("HCHttpCallResponseGetPlatformNetworkErrorMessage", false),
+    ] {
+        let state = Arc::clone(shared);
+        registry.register_with_status(DLL, name, ServiceStatus::Partial, move |args, _, memory| {
+            if !output(memory, args.rdx, 8)? {
+                return Ok(INVALID);
+            }
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let blob = if body {
+                &mut c.response.body
+            } else {
+                &mut c.response.message
+            };
+            if blob.ptr == 0 {
+                *blob = Blob::create(memory, b"", true)?;
+            }
+            w64(memory, args.rdx, blob.ptr)?;
+            Ok(0)
+        });
+    }
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallResponseGetResponseBodyBytesSize",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if !output(memory, args.rdx, 8)? {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            w64(memory, args.rdx, c.response.body.len as u64)?;
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallResponseGetResponseBodyBytes",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let len = c.response.body.len;
+            if args.rdx < len as u64 {
+                return Ok(INVALID);
+            }
+            if len != 0 && !output(memory, args.r8, len)? {
+                return Ok(INVALID);
+            }
+            if args.r9 != 0 {
+                output(memory, args.r9, 8)?;
+            }
+            let mut bytes = vec![0; len];
+            if len != 0 {
+                memory
+                    .read_bytes(c.response.body.ptr, &mut bytes)
+                    .map_err(ExitReason::MemoryFault)?;
+                memory
+                    .write_bytes(args.r8, &bytes)
+                    .map_err(ExitReason::MemoryFault)?;
+            }
+            if args.r9 != 0 {
+                w64(memory, args.r9, len as u64)?;
+            }
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallResponseSetHeader",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let Some(name) = string(memory, args.rdx, MAX_TEXT)? else {
+                return Ok(INVALID);
+            };
+            let Some(value) = string(memory, args.r8, MAX_TEXT)? else {
+                return Ok(INVALID);
+            };
+            if !token(&name) || value.iter().any(|b| b.is_ascii_control() && *b != b'\t') {
+                return Ok(INVALID);
+            }
+            let key = name.to_ascii_lowercase();
+            // Duplicate-header combination is outside this bounded provider slice.
+            if c.response.headers.iter().any(|h| h.key == key) {
+                return Ok(FAIL);
+            }
+            if c.response.headers.len() >= MAX_HEADERS {
+                return Ok(OOM);
+            }
+            let n = Blob::create(memory, &name, true)?;
+            let v = match Blob::create(memory, &value, true) {
+                Ok(v) => v,
+                Err(e) => {
+                    n.release(memory);
+                    return Err(e);
+                }
+            };
+            c.response.headers.push(Header {
+                key,
+                name: n,
+                value: v,
+                _trace: false,
+            });
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallResponseGetHeader",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if !output(memory, args.r8, 8)? {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let Some(name) = string(memory, args.rdx, MAX_TEXT)? else {
+                return Ok(INVALID);
+            };
+            let key = name.to_ascii_lowercase();
+            let ptr = c
+                .response
+                .headers
+                .iter()
+                .find(|h| h.key == key)
+                .map_or(0, |h| h.value.ptr);
+            w64(memory, args.r8, ptr)?;
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallResponseGetHeaderAtIndex",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if !output(memory, args.r8, 8)? || !output(memory, args.r9, 8)? {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let Some(h) = c.response.headers.get(args.rdx as u32 as usize) else {
+                return Ok(INVALID);
+            };
+            w64(memory, args.r8, h.name.ptr)?;
+            w64(memory, args.r9, h.value.ptr)?;
             Ok(0)
         },
     );

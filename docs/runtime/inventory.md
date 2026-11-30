@@ -12,12 +12,12 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 1432 |
+| Canonical services | 1448 |
 | Typed registry services | 361 |
-| Manual code registrations | 1071 |
+| Manual code registrations | 1087 |
 | Canonical libraries | 40 |
 | Implemented | 322 |
-| Partial | 1110 |
+| Partial | 1126 |
 | Stub | 0 |
 | Data-import services | 23 |
 | Aliases of every kind | 1112 |
@@ -45,7 +45,7 @@ independent acceptance or compatibility claims.
 | <code>combase.dll</code> | <code>other</code> | 14 | 14 | 0 | 0 | 0 | 14 | 0 | 0 |
 | <code>kernel32.dll</code> | <code>windows-system</code> | 363 | 70 | 293 | 0 | 46 | 317 | 0 | 32 |
 | <code>libgcc_s_seh-1.dll</code> | <code>c++-support</code> | 1 | 0 | 1 | 0 | 1 | 0 | 0 | 0 |
-| <code>libhttpclient.gdk.dll</code> | <code>other</code> | 26 | 0 | 26 | 0 | 0 | 26 | 0 | 0 |
+| <code>libhttpclient.gdk.dll</code> | <code>other</code> | 42 | 0 | 42 | 0 | 0 | 42 | 0 | 0 |
 | <code>libstdc++-6.dll</code> | <code>c++-support</code> | 18 | 3 | 15 | 0 | 15 | 3 | 0 | 0 |
 | <code>libwinpthread-1.dll</code> | <code>c++-support</code> | 8 | 0 | 8 | 0 | 4 | 4 | 0 | 0 |
 | <code>mfplat.dll</code> | <code>other</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |

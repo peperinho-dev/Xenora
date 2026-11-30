@@ -16044,6 +16044,16 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "HCHttpCallGetId"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "HCHttpCallGetRequestUrl"
     },
     {
@@ -16244,6 +16254,146 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "HCHttpCallResponseGetHeader"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseGetHeaderAtIndex"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseGetNetworkErrorCode"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseGetNumHeaders"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseGetPlatformNetworkErrorMessage"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseGetResponseBodyBytes"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseGetResponseBodyBytesSize"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseGetResponseString"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseGetStatusCode"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseSetHeader"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseSetNetworkErrorCode"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseSetPlatformNetworkErrorMessage"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseSetResponseBodyBytes"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCHttpCallResponseSetStatusCode"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "HCHttpCallSetTracing"
     },
     {
@@ -16255,6 +16405,16 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "HCInitialize"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "libhttpclient.gdk.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HCIsInitialized"
     },
     {
       "data_import": false,
@@ -26120,15 +26280,15 @@
   "summary": {
     "aliases": 1112,
     "api_set_aliases": 897,
-    "canonical_services": 1432,
+    "canonical_services": 1448,
     "data_import_services": 23,
     "duplicate_registrations": 0,
     "implemented": 322,
     "implicit_status_services": 78,
     "libraries": 40,
-    "manual_services": 1071,
+    "manual_services": 1087,
     "ordinal_aliases": 35,
-    "partial": 1110,
+    "partial": 1126,
     "structural_consistency_findings": 16,
     "stub": 0,
     "typed_registry_entries": 361,
