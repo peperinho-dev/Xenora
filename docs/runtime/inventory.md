@@ -12,16 +12,16 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 1461 |
+| Canonical services | 1470 |
 | Typed registry services | 361 |
-| Manual code registrations | 1100 |
+| Manual code registrations | 1109 |
 | Canonical libraries | 40 |
 | Implemented | 322 |
-| Partial | 1139 |
+| Partial | 1148 |
 | Stub | 0 |
 | Data-import services | 23 |
-| Aliases of every kind | 1113 |
-| API-set aliases | 898 |
+| Aliases of every kind | 1115 |
+| API-set aliases | 900 |
 | Ordinal aliases | 35 |
 | Statuses never explicitly set | 78 |
 | Duplicate canonical registrations | 0 |
@@ -43,13 +43,13 @@ independent acceptance or compatibility claims.
 | <code>api-ms-win-crt-process-l1-1-0.dll</code> | <code>c-runtime</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
 | <code>bcrypt.dll</code> | <code>other</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
 | <code>combase.dll</code> | <code>other</code> | 14 | 14 | 0 | 0 | 0 | 14 | 0 | 0 |
-| <code>kernel32.dll</code> | <code>windows-system</code> | 363 | 70 | 293 | 0 | 46 | 317 | 0 | 32 |
+| <code>kernel32.dll</code> | <code>windows-system</code> | 365 | 70 | 295 | 0 | 46 | 319 | 0 | 32 |
 | <code>libgcc_s_seh-1.dll</code> | <code>c++-support</code> | 1 | 0 | 1 | 0 | 1 | 0 | 0 | 0 |
 | <code>libhttpclient.gdk.dll</code> | <code>other</code> | 42 | 0 | 42 | 0 | 0 | 42 | 0 | 0 |
 | <code>libstdc++-6.dll</code> | <code>c++-support</code> | 18 | 3 | 15 | 0 | 15 | 3 | 0 | 0 |
 | <code>libwinpthread-1.dll</code> | <code>c++-support</code> | 8 | 0 | 8 | 0 | 4 | 4 | 0 | 0 |
 | <code>mfplat.dll</code> | <code>other</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
-| <code>msvcp140.dll</code> | <code>other</code> | 272 | 34 | 238 | 12 | 51 | 221 | 0 | 0 |
+| <code>msvcp140.dll</code> | <code>other</code> | 279 | 34 | 245 | 12 | 51 | 228 | 0 | 0 |
 | <code>msvcp140_2.dll</code> | <code>other</code> | 12 | 0 | 12 | 0 | 2 | 10 | 0 | 0 |
 | <code>msvcp140_atomic_wait.dll</code> | <code>other</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
 | <code>msvcp140_codecvt_ids.dll</code> | <code>other</code> | 4 | 0 | 4 | 4 | 0 | 4 | 0 | 0 |
@@ -79,7 +79,7 @@ metadata, are in `inventory.json`.
 
 | Alias kind | Count |
 | --- | --- |
-| API-set | 898 |
+| API-set | 900 |
 | Ordinal | 35 |
 | Other module | 180 |
 

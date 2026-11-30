@@ -821,6 +821,73 @@ fn read_filetime(memory: &GuestMemory, ptr: u64) -> Option<u64> {
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
+    // The synthetic machine has anonymous byte pipes, but no named servers.
+    // SetNamedPipeHandleState supports retaining the existing byte/wait mode.
+    let wave11_pipe = Arc::clone(state);
+    registry.register_with_status(
+        KERNEL32,
+        "SetNamedPipeHandleState",
+        crate::imports::ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            let objects = wave11_pipe.objects.lock().expect("guest object state");
+            if !matches!(
+                objects.handles.get(&args.rcx),
+                Some(GuestObject::Pipe { .. })
+            ) {
+                return wave11_pipe.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
+            }
+            if args.r8 != 0 || args.r9 != 0 {
+                return wave11_pipe.fail(cpu.gs_base, 50, 0);
+            }
+            if args.rdx != 0 {
+                let mode = memory.read_u32(args.rdx).map_err(ExitReason::MemoryFault)?;
+                if mode != 0 {
+                    return wave11_pipe.fail(cpu.gs_base, 50, 0);
+                }
+            }
+            Ok(1)
+        },
+    );
+    let wave11_wait = Arc::clone(state);
+    registry.register_with_status(
+        KERNEL32,
+        "WaitNamedPipeW",
+        crate::imports::ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            if args.rcx == 0 {
+                return wave11_wait.fail(cpu.gs_base, 87, 0);
+            }
+            let mut name = Vec::new();
+            let mut ended = false;
+            for i in 0..256u64 {
+                let at = args
+                    .rcx
+                    .checked_add(i * 2)
+                    .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))?;
+                let unit = memory.read_u16(at).map_err(ExitReason::MemoryFault)?;
+                if unit == 0 {
+                    ended = true;
+                    break;
+                }
+                name.push(unit);
+            }
+            if !ended {
+                return wave11_wait.fail(cpu.gs_base, 123, 0);
+            }
+            let name = String::from_utf16_lossy(&name).to_ascii_lowercase();
+            if let Some(rest) = name.strip_prefix(r"\\.\pipe\") {
+                if !rest.is_empty() && !rest.contains('\\') {
+                    // No instance exists in the local synthetic namespace.
+                    return wave11_wait.fail(cpu.gs_base, 2, 0);
+                }
+            }
+            wave11_wait.fail(cpu.gs_base, 123, 0)
+        },
+    );
+    for symbol in ["SetNamedPipeHandleState", "WaitNamedPipeW"] {
+        registry.alias("api-ms-win-core-namedpipe-l1-1-0.dll", KERNEL32, symbol);
+    }
+
     let open = Arc::clone(state);
     registry.register(KERNEL32, "CreateFileW", move |args, cpu, memory| {
         let access = args.rdx as u32;

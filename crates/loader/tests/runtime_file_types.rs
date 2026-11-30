@@ -2172,3 +2172,163 @@ fn wave10_bufferless_locale_replacement() {
     guest.fails(IMBUE, &[ios, result, incoming]);
     assert_eq!(guest.memory.read_u32(new + 8).unwrap(), new_refs + 1);
 }
+
+#[test]
+fn wave11_codecvt_virtual_stack_arguments() {
+    const IN: &str =
+        "?in@?$codecvt@DDU_Mbstatet@@@std@@QEBAHAEAU_Mbstatet@@PEBD1AEAPEBDPEAD3AEAPEAD@Z";
+    const OUT: &str =
+        "?out@?$codecvt@DDU_Mbstatet@@@std@@QEBAHAEAU_Mbstatet@@PEBD1AEAPEBDPEAD3AEAPEAD@Z";
+    const UNSHIFT: &str =
+        "?unshift@?$codecvt@DDU_Mbstatet@@@std@@QEBAHAEAU_Mbstatet@@PEAD1AEAPEAD@Z";
+    const IMPORTS: &[(&str, &str)] = &[
+        ("msvcp140.dll", IN),
+        ("msvcp140.dll", OUT),
+        ("msvcp140.dll", UNSHIFT),
+    ];
+    // Original guest callbacks: write through stack arguments five and eight,
+    // and return noconv (3); the unshift callback only uses argument five.
+    let both = vec![
+        0x48, 0x8b, 0x44, 0x24, 0x28, 0x4c, 0x89, 0x00, 0x48, 0x8b, 0x44, 0x24, 0x40, 0x4c, 0x89,
+        0x00, 0xb8, 3, 0, 0, 0, 0xc3,
+    ];
+    let one = vec![
+        0x48, 0x8b, 0x44, 0x24, 0x28, 0x4c, 0x89, 0x00, 0xb8, 3, 0, 0, 0, 0xc3,
+    ];
+    let mut g = Guest::new(IMPORTS, &[both, one]);
+    let obj = SCRATCH + 0x100;
+    let table = SCRATCH + 0x200;
+    let input = SCRATCH + 0x400;
+    let mid1 = SCRATCH + 0x500;
+    let mid2 = SCRATCH + 0x510;
+    g.memory.write_u64(obj, table).unwrap();
+    for slot in [6, 7] {
+        g.memory
+            .write_u64(table + slot * 8, support::routine(0))
+            .unwrap();
+    }
+    g.memory
+        .write_u64(table + 8 * 8, support::routine(1))
+        .unwrap();
+    for name in [IN, OUT] {
+        g.memory.write_u64(mid1, 0).unwrap();
+        g.memory.write_u64(mid2, 0).unwrap();
+        assert_eq!(
+            g.call(
+                name,
+                &[
+                    obj,
+                    SCRATCH + 0x600,
+                    input,
+                    input + 4,
+                    mid1,
+                    input + 8,
+                    input + 16,
+                    mid2
+                ]
+            ),
+            3
+        );
+        assert_eq!(g.u64_at(mid1), input);
+        assert_eq!(g.u64_at(mid2), input);
+    }
+    g.memory.write_u64(mid1, 0).unwrap();
+    assert_eq!(
+        g.call(UNSHIFT, &[obj, SCRATCH + 0x600, input, input + 4, mid1]),
+        3
+    );
+    assert_eq!(g.u64_at(mid1), input);
+}
+
+#[test]
+fn wave11_stream_position_callbacks() {
+    const SEEK: &str = "?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@_JH@Z";
+    const POS: &str =
+        "?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@V?$fpos@U_Mbstatet@@@2@@Z";
+    const G: &str =
+        "?tellg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA?AV?$fpos@U_Mbstatet@@@2@XZ";
+    const P: &str =
+        "?tellp@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAA?AV?$fpos@U_Mbstatet@@@2@XZ";
+    const IMPORTS: &[(&str, &str)] = &[
+        ("msvcp140.dll", SEEK),
+        ("msvcp140.dll", POS),
+        ("msvcp140.dll", G),
+        ("msvcp140.dll", P),
+    ];
+    // seekoff records the fifth argument into fpos; seekpos returns its
+    // incoming position. Both callbacks write the hidden result object.
+    let off = vec![
+        0x48, 0x8b, 0x44, 0x24, 0x28, 0x48, 0x89, 0x02, 0x31, 0xc0, 0x48, 0x89, 0x42, 8, 0x48,
+        0x89, 0x42, 16, 0x48, 0x89, 0xd0, 0xc3,
+    ];
+    let pos = vec![
+        0x49, 0x8b, 0x00, 0x48, 0x89, 0x02, 0x31, 0xc0, 0x48, 0x89, 0x42, 8, 0x48, 0x89, 0x42, 16,
+        0x48, 0x89, 0xd0, 0xc3,
+    ];
+    let mut g = Guest::new(IMPORTS, &[vec![0xc3], off, pos]);
+    let stream = SCRATCH + 0x100;
+    let ios = stream + 16;
+    let vb = SCRATCH + 0x200;
+    let buf = SCRATCH + 0x300;
+    let table = SCRATCH + 0x400;
+    let result = SCRATCH + 0x600;
+    g.memory.write_u64(stream, vb).unwrap();
+    g.memory.write_u32(vb + 4, 16).unwrap();
+    g.memory.write_u64(ios + 72, buf).unwrap();
+    g.memory.write_u64(buf, table).unwrap();
+    for slot in [1, 2] {
+        g.memory
+            .write_u64(table + slot * 8, support::routine(0))
+            .unwrap();
+    }
+    g.memory
+        .write_u64(table + 10 * 8, support::routine(1))
+        .unwrap();
+    g.memory
+        .write_u64(table + 11 * 8, support::routine(2))
+        .unwrap();
+    assert_eq!(g.call(G, &[stream, result]), result);
+    assert_eq!(g.u64_at(result), 1);
+    assert_eq!(g.call(P, &[stream, result]), result);
+    assert_eq!(g.u64_at(result), 2);
+    g.memory.write_u32(ios + 16, 1).unwrap();
+    assert_eq!(g.call(SEEK, &[stream, 12, 0]), stream);
+    assert_eq!(g.u32_at(ios + 16), 0);
+    g.memory.write_u64(result, u64::MAX).unwrap();
+    assert_eq!(g.call(POS, &[stream, result]), stream);
+    assert_eq!(g.u32_at(ios + 16), 2);
+    assert_eq!(g.call(G, &[stream, result]), result);
+    assert_eq!(g.u64_at(result), u64::MAX);
+}
+
+#[test]
+fn wave11_anonymous_pipe_mode_and_missing_server() {
+    const API: &str = "api-ms-win-core-namedpipe-l1-1-0.dll";
+    const IMPORTS: &[(&str, &str)] = &[
+        ("kernel32.dll", "CreatePipe"),
+        ("kernel32.dll", "GetLastError"),
+        (API, "SetNamedPipeHandleState"),
+        (API, "WaitNamedPipeW"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let r = SCRATCH + 0x100;
+    let w = r + 8;
+    let mode = r + 16;
+    let name = r + 32;
+    assert_eq!(g.call("CreatePipe", &[r, w, 0, 0]), 1);
+    let handle = g.u64_at(r);
+    g.memory.write_u32(mode, 0).unwrap();
+    assert_eq!(g.call("SetNamedPipeHandleState", &[handle, mode, 0, 0]), 1);
+    g.memory.write_u32(mode, 2).unwrap();
+    assert_eq!(g.call("SetNamedPipeHandleState", &[handle, mode, 0, 0]), 0);
+    assert_eq!(g.error(), 50);
+    let mut units: Vec<u16> = r"\\.\pipe\xenora-test".encode_utf16().collect();
+    units.push(0);
+    for (i, u) in units.into_iter().enumerate() {
+        g.memory.write_u16(name + 2 * i as u64, u).unwrap();
+    }
+    assert_eq!(g.call("WaitNamedPipeW", &[name, 0xffff_ffff]), 0);
+    assert_eq!(g.error(), 2);
+    assert_eq!(g.call("SetNamedPipeHandleState", &[0, 0, 0, 0]), 0);
+    assert_eq!(g.error(), 6);
+}
