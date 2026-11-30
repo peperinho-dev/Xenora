@@ -6,6 +6,15 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+### Changed
+
+- `docs/interfaces.md` now documents the verified loader-reentrancy
+  behavior: nested `LoadLibrary`/`FreeLibrary` from inside TLS callbacks
+  and `DllMain` complete in correct Windows nesting order — the earlier
+  blanket "loader-lock reentrancy unsupported" claim was wrong about
+  merged behavior.
+
+
 ### Added
 
 - Exact static imports for the five existing bounded Universal CRT string
@@ -25,6 +34,15 @@ exact revision and known limitations.
 
 
 ### Added
+
+- Nested-reentrancy fixture evidence: `fixtures/pe/nestedunload` locks the
+  nested `FreeLibrary`-inside-detach ordering guest-side through armed
+  probes, and `fixtures/pe/failattach` locks the honest null return and
+  non-registration of a nested attach refusal
+  (`nested_reentrancy_fixture` CLI tests).
+
+
+### Added
 - The MSVCP ios_base::Init machinery moved into the typed runtime-service catalog as partial-status entries: the initialization count cell and its function form, the cout/clog standard stream data exports, and the constructor/destructor pairs including the final-destruction flush of clog before cout — with the count and stream-slot state moving into the shared services state.
 - The MSVCP ostream insertion surface (the thirteen `operator<<` overloads for integral, floating-point and pointer values on narrow streams) moved into the typed runtime-service catalog as partial-status entries, the flags-and-precision formatting machinery moving verbatim.
 - The loadlib fixture now also proves guest services stay callable from inside the detach sequence: the provider's TLS detach callback and `DllMain` detach each issue a live `WriteConsoleA`/`GetStdHandle` call and fold the outcome into the armed ordering proof, so the exact exit-70 control covers service availability during unload (#2011).
@@ -40,6 +58,7 @@ exact revision and known limitations.
 - Narrow Microsoft x64 formatted ostream insertion exports now report their actual partial status: direct put-area formatting is available, while sentry, virtual-overflow, tied-stream and unit-buffer synchronization semantics remain unsupported.
 
 ### Added
+- `msvcp140.dll` binds the `basic_ios<char>`, `basic_ios<wchar_t>` and `ios_base` virtual-table data imports (`??_7?$basic_ios@DU?$char_traits@D@std@@@std@@6B@` and its wide and `ios_base` forms). These were the first unresolved symbols named by the session compatibility startup diagnostics. Each import resolves to a synthesized guest table with a zero type-information word and a deleting-destructor slot that stops explicitly rather than completing an unimplemented destruction. Unit tests verify the table layout and that binding writes a valid data address through the exact import that previously refused the image; the `probe-20261130-161733` artifacts were left unchanged. Other unresolved imports can still refuse a candidate image, and no Windows, Xbox, game-execution or independent-acceptance claim is made.
 - The import registry records structured diagnostics for unresolved imports and for invoked explicit stubs. A diagnostic carries the exact requested module, symbol and name/ordinal kind, the owning image when known and the IAT RVA when observed through a PE table; a shareable log handle lets a caller inspect them after the registry is moved into startup. Normal unresolved-import rejection, memory validation, Win64 ABI checks and transactional binding are unchanged, and no return value is synthesized for an unsupported contract. `ModuleBindingPlan::missing_imports` exposes the same structured view for package images with the consuming module as owning image, separately from implemented-service coverage. Original compiled PE and DLL guests verify exact identities, ordinal/name distinction, owning image, explicit stub refusal and unchanged binding; local Apple Silicon verification only, with no Windows, Xbox, game-execution or independent-acceptance claim.
 - The MSVCP thread-exit notification surface (`_Cnd_register_at_thread_exit`, `_Cnd_unregister_at_thread_exit` and `_Cnd_do_broadcast_at_thread_exit`) moved into the typed runtime-service catalog as implemented-status entries, the registration bookkeeping and the exit drain moving verbatim.
 - The MSVCP condition-variable surface (`_Cnd_init` and its in-situ forms, `_Cnd_destroy`, the wait pair and the wake operations) moved into the typed runtime-service catalog as implemented-status entries, the cooperative parking and the deadline conversion moving verbatim.
