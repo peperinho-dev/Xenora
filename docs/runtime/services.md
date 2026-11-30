@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 358 |
+| Services with a declared ABI | 359 |
 | Data exports (variables, not functions) | 10 |
-| Generated adapters | 348 |
-| Unique handler implementations | 326 |
+| Generated adapters | 349 |
+| Unique handler implementations | 327 |
 | Implemented | 112 |
-| Partial | 246 |
+| Partial | 247 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 358 |
-| API-set aliases (not services) | 394 |
+| Conformance-tested through guest dispatch | 359 |
+| API-set aliases (not services) | 395 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -377,3 +377,4 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `ucrtbase.dll!__stdio_common_vsnwprintf_s` | `(options: u64, buffer: ptr, count: u64, maximum: u64, format: ptr, locale: ptr, arguments: ptr) -> i32` | partial | -1 on truncation or invalid parameters |
 | `ucrtbase.dll!_wstat64` | `(name: ptr, output: ptr) -> i32` | partial | -1 with errno EINVAL or ENOENT |
 | `ucrtbase.dll!__stdio_common_vfwprintf` | `(options: u64, stream: ptr, format: ptr, locale: ptr, arguments: ptr) -> i32` | partial | -1 on invalid parameters or stream errors; unsupported formatting stops the guest |
+| `ucrtbase.dll!__stdio_common_vswscanf` | `(options: u64, buffer: ptr, count: u64, format: ptr, locale: ptr, arguments: ptr) -> i32` | partial | EOF on invalid input; unsupported conversions stop the guest |

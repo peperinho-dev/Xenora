@@ -3087,3 +3087,12 @@ service ucrtbase.dll __stdio_common_vfwprintf(options: u64, stream: ptr, format:
     fails -1 on invalid parameters or stream errors; unsupported formatting stops the guest
     ref Microsoft CRT vfwprintf and wide formatted output
     test runtime_file_types::wave4_wide_stream_formatting
+
+
+service ucrtbase.dll __stdio_common_vswscanf(options: u64, buffer: ptr, count: u64, format: ptr, locale: ptr, arguments: ptr) -> i32
+    handler vswscanf
+    status partial
+    alias api-ms-win-crt-stdio-l1-1-0.dll
+    fails EOF on invalid input; unsupported conversions stop the guest
+    ref Microsoft CRT vswscanf and scanf format specification
+    test runtime_file_types::wave4_wide_numeric_scan

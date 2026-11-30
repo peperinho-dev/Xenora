@@ -2557,6 +2557,29 @@ pub(crate) mod handlers {
     // and `vfprintf_s`.
 
     #[allow(clippy::too_many_arguments)]
+    pub fn vswscanf(
+        context: &mut ServiceContext<'_>,
+        options: u64,
+        buffer: u64,
+        count: u64,
+        format: u64,
+        locale: u64,
+        arguments: u64,
+    ) -> Outcome<i32> {
+        let outcome = crt_scan::scan_wide_string(
+            context.memory,
+            options,
+            buffer,
+            count,
+            format,
+            locale,
+            arguments,
+        );
+
+        or_errno(context, outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn vsscanf(
         context: &mut ServiceContext<'_>,
         options: u64,

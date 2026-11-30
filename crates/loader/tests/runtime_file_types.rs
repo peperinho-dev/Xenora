@@ -1328,3 +1328,58 @@ fn wave4_wide_stream_formatting() {
 
     assert_eq!(guest.call(PRINT, &[0, stdout, 0, 0, arguments]) as i32, -1);
 }
+
+#[test]
+fn wave4_wide_numeric_scan() {
+    const API: &str = "api-ms-win-crt-stdio-l1-1-0.dll";
+    const SCAN: &str = "__stdio_common_vswscanf";
+    const IMPORTS: &[(&str, &str)] = &[(API, SCAN)];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+
+    let input = SCRATCH + 0x100;
+    let format = SCRATCH + 0x200;
+    let args = SCRATCH + 0x300;
+    let result = SCRATCH + 0x400;
+
+    fn put_wide(guest: &mut Guest, address: u64, value: &str) {
+        for (i, unit) in value.encode_utf16().chain([0]).enumerate() {
+            guest
+                .memory
+                .write_u16(address + i as u64 * 2, unit)
+                .unwrap();
+        }
+    }
+
+    put_wide(&mut guest, input, "-42 123");
+    put_wide(&mut guest, format, "%d %u");
+
+    guest.memory.write_u64(args, result).unwrap();
+    guest.memory.write_u64(args + 8, result + 4).unwrap();
+
+    assert_eq!(
+        guest.call(SCAN, &[0, input, u64::MAX, format, 0, args]) as i32,
+        2
+    );
+
+    assert_eq!(guest.memory.read_u32(result).unwrap() as i32, -42);
+    assert_eq!(guest.memory.read_u32(result + 4).unwrap(), 123);
+
+    put_wide(&mut guest, input, "123");
+    put_wide(&mut guest, format, "%d");
+
+    assert_eq!(guest.call(SCAN, &[0, input, 2, format, 0, args]) as i32, 1);
+    assert_eq!(guest.memory.read_u32(result).unwrap(), 12);
+
+    put_wide(&mut guest, input, "abc");
+
+    assert_eq!(
+        guest.call(SCAN, &[0, input, u64::MAX, format, 0, args]) as i32,
+        0
+    );
+
+    assert_eq!(guest.call(SCAN, &[0, 0, 0, format, 0, args]) as i32, -1);
+
+    put_wide(&mut guest, format, "%s");
+    guest.fails(SCAN, &[0, input, u64::MAX, format, 0, args]);
+}
