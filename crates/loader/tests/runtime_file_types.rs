@@ -1654,3 +1654,189 @@ fn wave5c_media_platform_lite_and_clock() {
     assert_eq!(guest.call("MFShutdown", &[]), 0);
     guest.fails("MFShutdown", &[]);
 }
+
+#[test]
+fn wave6_offline_http_request_contract() {
+    const DLL: &str = "libHttpClient.GDK.dll";
+    const IMPORTS: &[(&str, &str)] = &[
+        (DLL, "HCInitialize"),
+        (DLL, "HCHttpCallCreate"),
+        (DLL, "HCHttpCallDuplicateHandle"),
+        (DLL, "HCHttpCallCloseHandle"),
+        (DLL, "HCHttpCallRequestGetRetryAllowed"),
+        (DLL, "HCHttpCallRequestSetRetryAllowed"),
+        (DLL, "HCHttpCallRequestGetRetryCacheId"),
+        (DLL, "HCHttpCallRequestSetRetryCacheId"),
+        (DLL, "HCHttpCallRequestGetRetryDelay"),
+        (DLL, "HCHttpCallRequestSetRetryDelay"),
+        (DLL, "HCHttpCallRequestGetTimeout"),
+        (DLL, "HCHttpCallRequestSetTimeout"),
+        (DLL, "HCHttpCallRequestGetTimeoutWindow"),
+        (DLL, "HCHttpCallRequestSetTimeoutWindow"),
+        (DLL, "HCHttpCallRequestSetUrl"),
+        (DLL, "HCHttpCallGetRequestUrl"),
+        (DLL, "HCHttpCallRequestGetUrl"),
+        (DLL, "HCHttpCallRequestSetRequestBodyBytes"),
+        (DLL, "HCHttpCallRequestSetRequestBodyString"),
+        (DLL, "HCHttpCallRequestGetRequestBodyBytes"),
+        (DLL, "HCHttpCallRequestSetHeader"),
+        (DLL, "HCHttpCallRequestGetNumHeaders"),
+        (DLL, "HCHttpCallRequestGetHeaderAtIndex"),
+        (DLL, "HCHttpCallRequestGetHeader"),
+        (DLL, "HCHttpCallSetTracing"),
+        (DLL, "HCSettingsGetTraceLevel"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let out = SCRATCH + 0x100;
+    let aux = SCRATCH + 0x110;
+    let method = SCRATCH + 0x200;
+    let url = SCRATCH + 0x240;
+    let name = SCRATCH + 0x300;
+    let value = SCRATCH + 0x340;
+    let body = SCRATCH + 0x400;
+    const INVALID: u64 = 0x80070057;
+    assert_eq!(g.call("HCHttpCallCreate", &[out]), 0x80004005);
+    assert_eq!(g.call("HCInitialize", &[0]), 0);
+    assert_eq!(g.call("HCHttpCallCreate", &[out]), 0);
+    let h = g.memory.read_u64(out).unwrap();
+    assert_ne!(h, 0);
+    assert_eq!(g.call("HCHttpCallDuplicateHandle", &[h]), h);
+    assert_eq!(g.call("HCHttpCallCloseHandle", &[h]), 0);
+    for (i, get, set, default, new) in [
+        (
+            0,
+            "HCHttpCallRequestGetRetryAllowed",
+            "HCHttpCallRequestSetRetryAllowed",
+            1,
+            0,
+        ),
+        (
+            1,
+            "HCHttpCallRequestGetRetryCacheId",
+            "HCHttpCallRequestSetRetryCacheId",
+            0,
+            42,
+        ),
+        (
+            2,
+            "HCHttpCallRequestGetRetryDelay",
+            "HCHttpCallRequestSetRetryDelay",
+            2,
+            5,
+        ),
+        (
+            3,
+            "HCHttpCallRequestGetTimeout",
+            "HCHttpCallRequestSetTimeout",
+            30,
+            55,
+        ),
+        (
+            4,
+            "HCHttpCallRequestGetTimeoutWindow",
+            "HCHttpCallRequestSetTimeoutWindow",
+            20,
+            66,
+        ),
+    ] {
+        g.memory.write_u32(out, 0xaabbccdd).unwrap();
+        assert_eq!(g.call(get, &[h, out]), 0);
+        let read = if i == 0 {
+            u32::from(g.memory.read_u8(out).unwrap())
+        } else {
+            g.memory.read_u32(out).unwrap()
+        };
+        assert_eq!(read, default);
+        if i == 0 {
+            assert_eq!(g.memory.read_u8(out + 1).unwrap(), 0xcc);
+        }
+        assert_eq!(g.call(set, &[h, u64::from(new)]), 0);
+        assert_eq!(g.call(get, &[h, out]), 0);
+        let read = if i == 0 {
+            u32::from(g.memory.read_u8(out).unwrap())
+        } else {
+            g.memory.read_u32(out).unwrap()
+        };
+        assert_eq!(read, new);
+    }
+    assert_eq!(g.call("HCHttpCallRequestSetTimeout", &[0, 99]), 0);
+    assert_eq!(g.call("HCHttpCallCreate", &[out]), 0);
+    let h2 = g.memory.read_u64(out).unwrap();
+    assert_ne!(h, h2);
+    assert_eq!(g.call("HCHttpCallRequestGetTimeout", &[h2, out]), 0);
+    assert_eq!(g.memory.read_u32(out).unwrap(), 99);
+    assert_eq!(g.call("HCHttpCallRequestGetTimeout", &[h, out]), 0);
+    assert_eq!(g.memory.read_u32(out).unwrap(), 55);
+    g.memory.write_bytes(method, b"POST\0").unwrap();
+    g.memory
+        .write_bytes(url, b"https://example.invalid/test\0")
+        .unwrap();
+    assert_eq!(g.call("HCHttpCallRequestSetUrl", &[h, method, url]), 0);
+    g.memory.write_u8(url, b'X').unwrap();
+    assert_eq!(g.call("HCHttpCallRequestGetUrl", &[h, out, aux]), 0);
+    let mp = g.memory.read_u64(out).unwrap();
+    let up = g.memory.read_u64(aux).unwrap();
+    assert_eq!(g.memory.read_u8(mp).unwrap(), b'P');
+    assert_eq!(g.memory.read_u8(up).unwrap(), b'h');
+    assert_eq!(g.call("HCHttpCallGetRequestUrl", &[h, out]), 0);
+    assert_eq!(g.memory.read_u64(out).unwrap(), up);
+    g.memory.write_bytes(body, &[1, 0, 3]).unwrap();
+    assert_eq!(
+        g.call("HCHttpCallRequestSetRequestBodyBytes", &[h, body, 3]),
+        0
+    );
+    g.memory.write_u8(body, 9).unwrap();
+    assert_eq!(
+        g.call("HCHttpCallRequestGetRequestBodyBytes", &[h, out, aux]),
+        0
+    );
+    let bp = g.memory.read_u64(out).unwrap();
+    assert_eq!(g.memory.read_u32(aux).unwrap(), 3);
+    assert_eq!(g.memory.read_u8(bp).unwrap(), 1);
+    assert_eq!(g.memory.read_u8(bp + 1).unwrap(), 0);
+    g.memory.write_bytes(body, b"hi\0").unwrap();
+    assert_eq!(
+        g.call("HCHttpCallRequestSetRequestBodyString", &[h, body]),
+        0
+    );
+    assert_eq!(
+        g.call("HCHttpCallRequestGetRequestBodyBytes", &[h, out, aux]),
+        0
+    );
+    assert_eq!(g.memory.read_u32(aux).unwrap(), 2);
+    let bp = g.memory.read_u64(out).unwrap();
+    assert_eq!(g.memory.read_u8(bp + 1).unwrap(), b'i');
+    g.memory.write_bytes(name, b"X-Test\0").unwrap();
+    g.memory.write_bytes(value, b"one\0").unwrap();
+    assert_eq!(
+        g.call("HCHttpCallRequestSetHeader", &[h, name, value, 0]),
+        0
+    );
+    g.memory.write_bytes(name, b"x-test\0").unwrap();
+    g.memory.write_bytes(value, b"two\0").unwrap();
+    assert_eq!(
+        g.call("HCHttpCallRequestSetHeader", &[h, name, value, 0]),
+        0
+    );
+    assert_eq!(g.call("HCHttpCallRequestGetNumHeaders", &[h, out]), 0);
+    assert_eq!(g.memory.read_u32(out).unwrap(), 1);
+    assert_eq!(
+        g.call("HCHttpCallRequestGetHeaderAtIndex", &[h, 0, out, aux]),
+        0
+    );
+    let vp = g.memory.read_u64(aux).unwrap();
+    assert_eq!(g.memory.read_u8(vp).unwrap(), b't');
+    assert_eq!(g.call("HCHttpCallRequestGetHeader", &[h, name, out]), 0);
+    assert_eq!(g.memory.read_u64(out).unwrap(), vp);
+    assert_eq!(
+        g.call("HCHttpCallRequestGetHeaderAtIndex", &[h, 1, out, aux]),
+        INVALID
+    );
+    assert_eq!(g.call("HCHttpCallSetTracing", &[h, 0]), 0);
+    assert_eq!(g.call("HCSettingsGetTraceLevel", &[out]), 0);
+    assert_eq!(g.memory.read_u32(out).unwrap(), 0);
+    assert_eq!(g.call("HCHttpCallCloseHandle", &[h]), 0);
+    assert_eq!(g.call("HCHttpCallCloseHandle", &[h]), INVALID);
+    assert_eq!(g.call("HCHttpCallGetRequestUrl", &[h, out]), INVALID);
+    assert_eq!(g.call("HCHttpCallCloseHandle", &[h2]), 0);
+}

@@ -1,0 +1,582 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Bounded offline libHttpClient request-object services. No network transport,
+//! asynchronous completion, response synthesis, ETW or authentication.
+//! Public contract: Microsoft libHttpClient httpClient/httpProvider/trace APIs.
+use crate::cpu::ExitReason;
+use crate::imports::{ImportRegistry, ServiceStatus};
+use crate::memory::{GuestMemory, MemoryError, PROCESS_HEAP};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+const DLL: &str = "libHttpClient.GDK.dll";
+const INVALID: u64 = 0x8007_0057;
+const FAIL: u64 = 0x8000_4005;
+const OOM: u64 = 0x8007_000e;
+const MAX_TEXT: usize = 16384;
+const MAX_BODY: usize = 1024 * 1024;
+const MAX_CALLS: usize = 64;
+const MAX_HEADERS: usize = 32;
+
+#[derive(Clone, Copy)]
+struct Settings {
+    values: [u32; 5],
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            values: [1, 0, 2, 30, 20],
+        }
+    }
+}
+#[derive(Default)]
+struct Blob {
+    ptr: u64,
+    len: usize,
+}
+impl Blob {
+    fn create(memory: &mut GuestMemory, bytes: &[u8], nul: bool) -> Result<Self, ExitReason> {
+        if bytes.is_empty() && !nul {
+            return Ok(Self::default());
+        }
+        let mut data = bytes.to_vec();
+        if nul {
+            data.push(0);
+        }
+        let ptr = memory
+            .map_heap_allocation(PROCESS_HEAP, data.len())
+            .map_err(ExitReason::MemoryFault)?;
+        if let Err(err) = memory.write_bytes(ptr, &data) {
+            memory.release_heap_allocation(PROCESS_HEAP, ptr);
+            return Err(ExitReason::MemoryFault(err));
+        }
+        Ok(Self {
+            ptr,
+            len: bytes.len(),
+        })
+    }
+    fn release(&self, memory: &mut GuestMemory) {
+        if self.ptr != 0 {
+            memory.release_heap_allocation(PROCESS_HEAP, self.ptr);
+        }
+    }
+}
+struct Header {
+    key: Vec<u8>,
+    name: Blob,
+    value: Blob,
+    _trace: bool,
+}
+struct Call {
+    refs: u32,
+    settings: Settings,
+    method: Blob,
+    url: Blob,
+    body: Blob,
+    headers: Vec<Header>,
+    tracing: bool,
+}
+impl Call {
+    fn new(memory: &mut GuestMemory, settings: Settings) -> Result<Self, ExitReason> {
+        let method = Blob::create(memory, b"", true)?;
+        let url = match Blob::create(memory, b"", true) {
+            Ok(v) => v,
+            Err(e) => {
+                method.release(memory);
+                return Err(e);
+            }
+        };
+        Ok(Self {
+            refs: 1,
+            settings,
+            method,
+            url,
+            body: Blob::default(),
+            headers: Vec::new(),
+            tracing: true,
+        })
+    }
+    fn release(&self, memory: &mut GuestMemory) {
+        self.method.release(memory);
+        self.url.release(memory);
+        self.body.release(memory);
+        for h in &self.headers {
+            h.name.release(memory);
+            h.value.release(memory);
+        }
+    }
+}
+#[derive(Default)]
+struct Client {
+    initialized: u32,
+    next: u64,
+    defaults: Settings,
+    calls: BTreeMap<u64, Call>,
+}
+
+fn string(memory: &GuestMemory, address: u64, limit: usize) -> Result<Option<Vec<u8>>, ExitReason> {
+    if address == 0 {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    for index in 0..=limit {
+        let at = address
+            .checked_add(index as u64)
+            .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))?;
+        let byte = memory.read_u8(at).map_err(ExitReason::MemoryFault)?;
+        if byte == 0 {
+            return Ok(Some(out));
+        }
+        if index == limit {
+            return Ok(None);
+        }
+        out.push(byte);
+    }
+    Ok(None)
+}
+fn output(memory: &GuestMemory, ptr: u64, size: usize) -> Result<bool, ExitReason> {
+    if ptr == 0 {
+        return Ok(false);
+    }
+    memory
+        .validate_access(ptr, size, "write")
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(true)
+}
+fn w64(memory: &mut GuestMemory, ptr: u64, value: u64) -> Result<(), ExitReason> {
+    memory
+        .write_u64(ptr, value)
+        .map_err(ExitReason::MemoryFault)
+}
+fn w32(memory: &mut GuestMemory, ptr: u64, value: u32) -> Result<(), ExitReason> {
+    memory
+        .write_u32(ptr, value)
+        .map_err(ExitReason::MemoryFault)
+}
+fn token(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
+}
+
+pub(super) fn register(registry: &mut ImportRegistry) {
+    let shared = Arc::new(Mutex::new(Client::default()));
+    // Lifecycle plus the explicitly supported, pre-transport request surface.
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCInitialize",
+        ServiceStatus::Partial,
+        move |args, _, _| {
+            if args.rcx != 0 {
+                return Ok(INVALID);
+            }
+            let mut s = state.lock().expect("HTTP state");
+            let Some(n) = s.initialized.checked_add(1) else {
+                return Ok(FAIL);
+            };
+            s.initialized = n;
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallCreate",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if !output(memory, args.rcx, 8)? {
+                return Ok(INVALID);
+            }
+            let mut s = state.lock().expect("HTTP state");
+            if s.initialized == 0 {
+                return Ok(FAIL);
+            }
+            if s.calls.len() >= MAX_CALLS {
+                return Ok(OOM);
+            }
+            let Some(id) = s.next.checked_add(1) else {
+                return Ok(OOM);
+            };
+            let Some(handle) = 0x4843_0000_0000u64.checked_add(id) else {
+                return Ok(OOM);
+            };
+            let call = Call::new(memory, s.defaults)?;
+            if let Err(e) = w64(memory, args.rcx, handle) {
+                call.release(memory);
+                return Err(e);
+            }
+            s.next = id;
+            s.calls.insert(handle, call);
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallDuplicateHandle",
+        ServiceStatus::Partial,
+        move |args, _, _| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(0);
+            };
+            let Some(n) = c.refs.checked_add(1) else {
+                return Ok(0);
+            };
+            c.refs = n;
+            Ok(args.rcx)
+        },
+    );
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallCloseHandle",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            c.refs -= 1;
+            if c.refs == 0 {
+                s.calls
+                    .remove(&args.rcx)
+                    .expect("live call")
+                    .release(memory);
+            }
+            Ok(0)
+        },
+    );
+
+    // Getters and setters share the same per-call/default settings store.
+    for (index, get, set) in [
+        (
+            0,
+            "HCHttpCallRequestGetRetryAllowed",
+            "HCHttpCallRequestSetRetryAllowed",
+        ),
+        (
+            1,
+            "HCHttpCallRequestGetRetryCacheId",
+            "HCHttpCallRequestSetRetryCacheId",
+        ),
+        (
+            2,
+            "HCHttpCallRequestGetRetryDelay",
+            "HCHttpCallRequestSetRetryDelay",
+        ),
+        (
+            3,
+            "HCHttpCallRequestGetTimeout",
+            "HCHttpCallRequestSetTimeout",
+        ),
+        (
+            4,
+            "HCHttpCallRequestGetTimeoutWindow",
+            "HCHttpCallRequestSetTimeoutWindow",
+        ),
+    ] {
+        let state = Arc::clone(&shared);
+        registry.register_with_status(DLL, get, ServiceStatus::Partial, move |args, _, memory| {
+            if !output(memory, args.rdx, if index == 0 { 1 } else { 4 })? {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            if s.initialized == 0 {
+                return Ok(FAIL);
+            }
+            let settings = if args.rcx == 0 && index != 1 {
+                s.defaults
+            } else if let Some(c) = s.calls.get(&args.rcx) {
+                c.settings
+            } else {
+                return Ok(INVALID);
+            };
+            let v = settings.values[index];
+            if index == 0 {
+                memory
+                    .write_u8(args.rdx, v as u8)
+                    .map_err(ExitReason::MemoryFault)?;
+            } else {
+                w32(memory, args.rdx, v)?;
+            }
+            Ok(0)
+        });
+        let state = Arc::clone(&shared);
+        registry.register_with_status(DLL, set, ServiceStatus::Partial, move |args, _, _| {
+            let mut s = state.lock().expect("HTTP state");
+            if s.initialized == 0 {
+                return Ok(FAIL);
+            }
+            let v = if index == 0 {
+                u32::from(args.rdx as u8 != 0)
+            } else if index == 2 {
+                (args.rdx as u32).max(2)
+            } else {
+                args.rdx as u32
+            };
+            let settings = if args.rcx == 0 {
+                &mut s.defaults
+            } else if let Some(c) = s.calls.get_mut(&args.rcx) {
+                &mut c.settings
+            } else {
+                return Ok(INVALID);
+            };
+            settings.values[index] = v;
+            Ok(0)
+        });
+    }
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallRequestSetUrl",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let Some(method) = string(memory, args.rdx, MAX_TEXT)? else {
+                return Ok(INVALID);
+            };
+            let Some(url) = string(memory, args.r8, MAX_TEXT)? else {
+                return Ok(INVALID);
+            };
+            if !token(&method)
+                || url.is_empty()
+                || url.iter().any(|b| b.is_ascii_control() || *b == b' ')
+                || std::str::from_utf8(&url).is_err()
+            {
+                return Ok(INVALID);
+            }
+            let m = Blob::create(memory, &method, true)?;
+            let u = match Blob::create(memory, &url, true) {
+                Ok(v) => v,
+                Err(e) => {
+                    m.release(memory);
+                    return Err(e);
+                }
+            };
+            c.method.release(memory);
+            c.url.release(memory);
+            c.method = m;
+            c.url = u;
+            Ok(0)
+        },
+    );
+    for (name, both) in [
+        ("HCHttpCallGetRequestUrl", false),
+        ("HCHttpCallRequestGetUrl", true),
+    ] {
+        let state = Arc::clone(&shared);
+        registry.register_with_status(DLL, name, ServiceStatus::Partial, move |args, _, memory| {
+            if !output(memory, args.rdx, 8)? || (both && !output(memory, args.r8, 8)?) {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            if both {
+                w64(memory, args.rdx, c.method.ptr)?;
+                w64(memory, args.r8, c.url.ptr)?;
+            } else {
+                w64(memory, args.rdx, c.url.ptr)?;
+            }
+            Ok(0)
+        });
+    }
+    for (name, is_string) in [
+        ("HCHttpCallRequestSetRequestBodyBytes", false),
+        ("HCHttpCallRequestSetRequestBodyString", true),
+    ] {
+        let state = Arc::clone(&shared);
+        registry.register_with_status(DLL, name, ServiceStatus::Partial, move |args, _, memory| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let bytes = if is_string {
+                let Some(b) = string(memory, args.rdx, MAX_BODY)? else {
+                    return Ok(INVALID);
+                };
+                b
+            } else {
+                let len = args.r8 as u32 as usize;
+                if len > MAX_BODY || (len != 0 && args.rdx == 0) {
+                    return Ok(INVALID);
+                }
+                let mut b = vec![0; len];
+                if len != 0 {
+                    memory
+                        .read_bytes(args.rdx, &mut b)
+                        .map_err(ExitReason::MemoryFault)?;
+                }
+                b
+            };
+            let blob = Blob::create(memory, &bytes, false)?;
+            c.body.release(memory);
+            c.body = blob;
+            Ok(0)
+        });
+    }
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallRequestGetRequestBodyBytes",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if !output(memory, args.rdx, 8)? || !output(memory, args.r8, 4)? {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            w64(memory, args.rdx, c.body.ptr)?;
+            w32(memory, args.r8, c.body.len as u32)?;
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallRequestSetHeader",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let Some(name) = string(memory, args.rdx, MAX_TEXT)? else {
+                return Ok(INVALID);
+            };
+            let Some(value) = string(memory, args.r8, MAX_TEXT)? else {
+                return Ok(INVALID);
+            };
+            if !token(&name) || value.iter().any(|b| b.is_ascii_control() && *b != b'\t') {
+                return Ok(INVALID);
+            }
+            let key = name.to_ascii_lowercase();
+            let existing = c.headers.iter().position(|h| h.key == key);
+            if existing.is_none() && c.headers.len() >= MAX_HEADERS {
+                return Ok(OOM);
+            }
+            let n = Blob::create(memory, &name, true)?;
+            let v = match Blob::create(memory, &value, true) {
+                Ok(v) => v,
+                Err(e) => {
+                    n.release(memory);
+                    return Err(e);
+                }
+            };
+            let h = Header {
+                key,
+                name: n,
+                value: v,
+                _trace: args.r9 as u8 != 0,
+            };
+            if let Some(i) = existing {
+                let old = std::mem::replace(&mut c.headers[i], h);
+                old.name.release(memory);
+                old.value.release(memory);
+            } else {
+                c.headers.push(h);
+            }
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallRequestGetNumHeaders",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if !output(memory, args.rdx, 4)? {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            w32(memory, args.rdx, c.headers.len() as u32)?;
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallRequestGetHeaderAtIndex",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if !output(memory, args.r8, 8)? || !output(memory, args.r9, 8)? {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let Some(h) = c.headers.get(args.rdx as u32 as usize) else {
+                return Ok(INVALID);
+            };
+            w64(memory, args.r8, h.name.ptr)?;
+            w64(memory, args.r9, h.value.ptr)?;
+            Ok(0)
+        },
+    );
+    // Extra provider-side lookup, useful for synthetic HTTP provider tests.
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallRequestGetHeader",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if !output(memory, args.r8, 8)? {
+                return Ok(INVALID);
+            }
+            let s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            let Some(name) = string(memory, args.rdx, MAX_TEXT)? else {
+                return Ok(INVALID);
+            };
+            let key = name.to_ascii_lowercase();
+            let value = c
+                .headers
+                .iter()
+                .find(|h| h.key == key)
+                .map_or(0, |h| h.value.ptr);
+            w64(memory, args.r8, value)?;
+            Ok(0)
+        },
+    );
+    let state = Arc::clone(&shared);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallSetTracing",
+        ServiceStatus::Partial,
+        move |args, _, _| {
+            let mut s = state.lock().expect("HTTP state");
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            c.tracing = args.rdx as u8 != 0;
+            Ok(0)
+        },
+    );
+    // The bounded offline runtime has no tracing backend: level Off.
+    registry.register_with_status(
+        DLL,
+        "HCSettingsGetTraceLevel",
+        ServiceStatus::Partial,
+        |args, _, memory| {
+            if !output(memory, args.rcx, 4)? {
+                return Ok(INVALID);
+            }
+            w32(memory, args.rcx, 0)?;
+            Ok(0)
+        },
+    );
+}
