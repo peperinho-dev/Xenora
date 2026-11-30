@@ -12,12 +12,12 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 1717 |
+| Canonical services | 1718 |
 | Typed registry services | 361 |
-| Manual code registrations | 1356 |
-| Canonical libraries | 56 |
+| Manual code registrations | 1357 |
+| Canonical libraries | 57 |
 | Implemented | 326 |
-| Partial | 1318 |
+| Partial | 1319 |
 | Stub | 73 |
 | Data-import services | 23 |
 | Aliases of every kind | 1116 |
@@ -81,6 +81,7 @@ independent acceptance or compatibility claims.
 | <code>xenora_msvcp140_vtables.dll</code> | <code>xenora-fixture</code> | 9 | 0 | 9 | 0 | 0 | 9 | 0 | 0 |
 | <code>xenora_texture_layout_fixture.dll</code> | <code>xenora-fixture</code> | 4 | 0 | 4 | 0 | 4 | 0 | 0 | 0 |
 | <code>xenora_xaudio2.dll</code> | <code>xenora-fixture</code> | 43 | 0 | 43 | 0 | 0 | 43 | 0 | 0 |
+| <code>xg_xs.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
 | <code>xgameruntime.dll</code> | <code>xbox-gaming</code> | 22 | 0 | 22 | 0 | 6 | 16 | 0 | 0 |
 | <code>xinput1_3.dll</code> | <code>other</code> | 8 | 0 | 8 | 0 | 0 | 8 | 0 | 0 |
 | <code>xinput1_4.dll</code> | <code>other</code> | 8 | 0 | 8 | 0 | 0 | 8 | 0 | 0 |

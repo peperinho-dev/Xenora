@@ -100,6 +100,7 @@ pub mod xaudio2;
 mod xaudio2_engine;
 mod xaudio2_source;
 mod xaudio2_voice;
+mod xg_linear;
 mod xinput;
 mod xnetworking;
 
@@ -1390,6 +1391,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     console::register(registry, &state);
     graphics::register(registry, &state);
     texture_layout_fixture::register(registry);
+    xg_linear::register(registry);
     bink_playback_fixture::register(registry, &state);
     audio_hal_fixture::register(registry);
     ffx_loader_public::register(registry);

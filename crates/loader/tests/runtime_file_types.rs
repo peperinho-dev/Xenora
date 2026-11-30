@@ -3264,3 +3264,59 @@ fn wave29_texture_upload_fixture_roundtrip() {
     assert_eq!(b, [1, 2, 3, 4, 5, 6]);
     assert_eq!(g.call("TextureSubresourceInfo", &[d, 1, info]), 0x80070057);
 }
+
+#[test]
+fn wave32_native_xg_linear_and_aliasing() {
+    let mut g = Guest::new(&[("xg_xs.dll", "XGSuggestSwizzleMode")], &[]);
+    let p = SCRATCH;
+    let mut bytes = [0u8; 56];
+    bytes[0..4].copy_from_slice(&2u32.to_le_bytes());
+    bytes[16..24].copy_from_slice(&256u64.to_le_bytes());
+    bytes[24..28].copy_from_slice(&1u32.to_le_bytes());
+    bytes[28..30].copy_from_slice(&1u16.to_le_bytes());
+    bytes[30..32].copy_from_slice(&1u16.to_le_bytes());
+    bytes[32..36].copy_from_slice(&28u32.to_le_bytes());
+    bytes[36..40].copy_from_slice(&1u32.to_le_bytes());
+    g.memory.write_bytes(p, &bytes).unwrap();
+    assert_eq!(g.call("XGSuggestSwizzleMode", &[p, 0, p + 44]), 0);
+    assert_eq!(g.memory.read_u32(p + 44).unwrap(), 0x100);
+    g.memory.write_u32(p, 3).unwrap();
+    assert_eq!(g.call("XGSuggestSwizzleMode", &[p, 0, p + 44]), 0x80004001);
+    assert_eq!(g.memory.read_u32(p + 44).unwrap(), 0x100);
+    assert_eq!(g.call("XGSuggestSwizzleMode", &[0, 0, p + 44]), 0x80004003);
+}
+
+#[test]
+fn wave32_all_missing_slots_reported_without_iat_writes() {
+    use xenora_loader::{ImportRegistry, ParsedPe};
+    let (bytes, slots) = support::build_image(
+        &[
+            ("first-fixture.dll", "MissingFirst"),
+            ("second-fixture.dll", "MissingSecond"),
+            ("known-fixture.dll", "Known"),
+        ],
+        &[],
+    );
+    let pe = ParsedPe::parse(&bytes).unwrap();
+    let mut memory = pe.load_into_memory(&bytes).unwrap().memory;
+    let base = pe.image_base;
+    let before: Vec<_> = slots
+        .iter()
+        .map(|rva| memory.read_u64(base + u64::from(*rva)).unwrap())
+        .collect();
+    let mut registry = ImportRegistry::new();
+    registry.register("known-fixture.dll", "Known", |_, _, _| Ok(7));
+    assert!(
+        registry
+            .bind_imports(&pe, &bytes, base, &mut memory)
+            .is_err()
+    );
+    let missing = registry.diagnostics();
+    assert!(missing.iter().any(|x| x.symbol == "MissingFirst"));
+    assert!(missing.iter().any(|x| x.symbol == "MissingSecond"));
+    let after: Vec<_> = slots
+        .iter()
+        .map(|rva| memory.read_u64(base + u64::from(*rva)).unwrap())
+        .collect();
+    assert_eq!(before, after);
+}
