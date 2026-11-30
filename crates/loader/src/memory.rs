@@ -208,6 +208,8 @@ pub struct GuestMemory {
     /// EH3 catch plans that survive the unwind to their catch frame, by TEB
     /// and establisher frame.
     pub(crate) eh3_catches: std::collections::BTreeMap<(u64, u64), crate::exceptions::Eh3Catch>,
+    pub(crate) wave23_exceptions:
+        std::collections::BTreeMap<u64, crate::exceptions::RuntimeClassException>,
     /// The unmapped address the last failed checked write stopped at. A data
     /// fault at this address was a write, which an access-violation record
     /// reports; [`MemoryError::UnmappedAddress`] does not say.

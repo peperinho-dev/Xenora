@@ -1,0 +1,2 @@
+168	api-ms-win-crt-stdio-l1-1-0.dll!_set_fmode	0x00000001556a1c8c
+43	d3d12_xs.dll!D3D12ConfigureVirtualMemoryX	0x0000000151e1cfe5

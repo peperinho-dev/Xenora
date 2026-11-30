@@ -48,6 +48,7 @@ pub(crate) struct Eh3Catch {
     target_state: i32,
     unwind_help: i32,
     owned_object: Option<u64>,
+    runtime_object: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +61,7 @@ struct CleanupWalk {
 
 #[derive(Clone, Debug)]
 enum Eh3Kind {
+    Eh4Cleanup(Vec<(u64, u8, u64)>),
     Cleanup(CleanupWalk),
     Catch { frame: u64, target_rsp: u64 },
 }
@@ -229,6 +231,7 @@ fn search_phase(
 ) -> Result<(), ExitReason> {
     let state = metadata::state_at(memory, &info, image_base, control_pc)?;
     let mut thrown = None;
+    let mut runtime = None;
     if is_cxx {
         if parameters.len() != 4 || parameters[0] != metadata::CXX_MAGIC {
             return Err(ExitReason::InvalidUnwind);
@@ -236,10 +239,13 @@ fn search_phase(
         if parameters[1] == 0 && parameters[2] == 0 {
             return Err(ExitReason::InvalidUnwind);
         }
-        thrown = Some((
-            parameters[1],
-            metadata::throw_info(memory, parameters[2], parameters[3])?,
-        ));
+        runtime = super::msvc_class_throw::identify(memory, cpu.gs_base, &parameters)?;
+        if runtime.is_none() {
+            thrown = Some((
+                parameters[1],
+                metadata::throw_info(memory, parameters[2], parameters[3])?,
+            ));
+        }
     }
 
     for try_index in 0..info.try_count {
@@ -258,6 +264,22 @@ fn search_phase(
             if handler.type_descriptor == 0 {
                 if !(is_cxx || info.flags & metadata::EH_SYNCHRONOUS == 0) {
                     continue;
+                }
+            } else if let Some(exception) = &runtime {
+                let name = metadata::type_name(memory, handler.type_descriptor)?;
+                if !exception.matches(&name) {
+                    continue;
+                }
+                // A matching class-by-value catch requires a real copy ctor,
+                // destructor and ownership contract; never fake a scalar copy.
+                if handler.adjectives & metadata::HANDLER_REFERENCE == 0 {
+                    return Err(ExitReason::InvalidUnwind);
+                }
+                if handler.object_offset != 0 {
+                    let destination = frame_offset(establisher, handler.object_offset)?;
+                    memory
+                        .write_u64(destination, exception.object())
+                        .map_err(fault)?;
                 }
             } else {
                 let Some((object, throw)) = &thrown else {
@@ -293,6 +315,7 @@ fn search_phase(
                     target_state: try_block.low,
                     unwind_help: info.unwind_help,
                     owned_object,
+                    runtime_object: runtime.as_ref().map(|e| e.object()),
                 },
             );
             let origin = caller_of(&entry, memory)?;
@@ -423,6 +446,17 @@ fn call_funclet(
     cpu: &mut CpuState,
     memory: &mut GuestMemory,
 ) -> Result<(), ExitReason> {
+    call_funclet_with_argument(frame, funclet, establisher, funclet, cpu, memory)
+}
+
+fn call_funclet_with_argument(
+    frame: Eh3Frame,
+    funclet: u64,
+    establisher: u64,
+    argument: u64,
+    cpu: &mut CpuState,
+    memory: &mut GuestMemory,
+) -> Result<(), ExitReason> {
     memory.fetch_instruction_byte(funclet).map_err(fault)?;
     let depth = memory
         .eh3_frames
@@ -441,7 +475,7 @@ fn call_funclet(
         return Err(ExitReason::InvalidUnwind);
     }
     let mut callee = frame.entry.clone();
-    callee.set(Register::Rcx, funclet);
+    callee.set(Register::Rcx, argument);
     callee.set(Register::Rdx, establisher);
     callee.set(Register::Rsp, slot);
     callee.rip = funclet;
@@ -481,6 +515,7 @@ pub(crate) fn eh3_resume(cpu: &mut CpuState, memory: &mut GuestMemory) -> Result
         .remove(&key)
         .ok_or(ExitReason::InvalidUnwind)?;
     match frame.kind.clone() {
+        Eh3Kind::Eh4Cleanup(_) => step_eh4_cleanup(frame, cpu, memory),
         Eh3Kind::Cleanup(_) => step_cleanup(frame, cpu, memory),
         Eh3Kind::Catch {
             frame: catch_frame,
@@ -494,6 +529,9 @@ pub(crate) fn eh3_resume(cpu: &mut CpuState, memory: &mut GuestMemory) -> Result
                 && !memory.release_heap_allocation(PROCESS_HEAP, owned)
             {
                 return Err(ExitReason::InvalidUnwind);
+            }
+            if let Some(object) = catch.runtime_object {
+                super::msvc_class_throw::retire(memory, cpu.gs_base, object)?;
             }
             write_unwind_help(memory, catch.frame, catch.unwind_help, -2, -1)?;
             let continuation = cpu.get(Register::Rax);
@@ -518,4 +556,47 @@ pub(super) fn register(registry: &mut ImportRegistry) {
         ServiceStatus::Partial,
         cxx_frame_handler,
     );
+}
+
+// Wave 22 uses the existing EH3 return sentinel to resume an EH4 cleanup
+// sequence. It never changes an EH3 catch plan or its unwind-help storage.
+pub(super) fn begin_eh4_cleanup(
+    cpu: &mut CpuState,
+    memory: &mut GuestMemory,
+    establisher: u64,
+    mut actions: Vec<(u64, u8, u64)>,
+) -> Result<(), ExitReason> {
+    // Pop from the end to preserve the already validated unwind order.
+    actions.reverse();
+    let frame = Eh3Frame {
+        entry: cpu.clone(),
+        establisher,
+        kind: Eh3Kind::Eh4Cleanup(actions),
+    };
+    step_eh4_cleanup(frame, cpu, memory)
+}
+
+fn step_eh4_cleanup(
+    mut frame: Eh3Frame,
+    cpu: &mut CpuState,
+    memory: &mut GuestMemory,
+) -> Result<(), ExitReason> {
+    let Eh3Kind::Eh4Cleanup(mut actions) = frame.kind.clone() else {
+        return Err(ExitReason::InvalidUnwind);
+    };
+    let Some((function, kind, offset)) = actions.pop() else {
+        return finish(&frame.entry, DISPOSITION_CONTINUE_SEARCH, cpu, memory);
+    };
+    let establisher = frame.establisher;
+    let argument = match kind {
+        1 => at(establisher, offset)?,
+        2 => read_u64(memory, at(establisher, offset)?)?,
+        3 => 0,
+        _ => return Err(ExitReason::InvalidUnwind),
+    };
+    if kind != 3 && argument == 0 {
+        return Err(ExitReason::InvalidUnwind);
+    }
+    frame.kind = Eh3Kind::Eh4Cleanup(actions);
+    call_funclet_with_argument(frame, function, establisher, argument, cpu, memory)
 }

@@ -10,6 +10,9 @@
 //! - Xbox physical memory: `XMemAlloc`, `XMemFree`
 
 mod advapi;
+mod audio_hal_fixture;
+mod bink_container;
+mod bink_playback_fixture;
 mod codepages;
 mod com;
 pub mod com_fixture;
@@ -35,12 +38,16 @@ mod crt_wformat;
 mod crt_wide;
 mod cxx;
 mod cxx_abi;
+mod d3d_root_blob;
 mod datetime;
+mod dstorage_identity;
 mod environment;
 mod errors;
 mod events;
+mod ffx_loader_public;
 mod file_mapping;
 mod files;
+mod gameinput_v0;
 pub mod gaming_runtime;
 mod gdk_queue;
 mod graphics;
@@ -48,11 +55,13 @@ mod heap;
 mod http_request;
 mod locale;
 mod media_foundation;
+mod mf_attributes;
 pub(crate) mod modules;
 mod msvc_basic_ios;
 mod msvc_condition;
 mod msvc_ctype;
 mod msvc_exception_data;
+mod msvc_exception_query;
 mod msvc_ios_lifecycle;
 mod msvc_ios_storage;
 mod msvc_istream_extract;
@@ -63,6 +72,7 @@ mod msvc_math;
 mod msvc_mutex;
 mod msvc_ostream_insert;
 mod msvc_ostream_lifecycle;
+mod msvc_rtti;
 mod msvc_stl;
 mod msvc_streambuf;
 mod msvc_thread;
@@ -79,6 +89,7 @@ mod static_cxx;
 mod synch;
 pub mod sysinfo;
 mod task_fixture;
+mod texture_layout_fixture;
 mod threadpool;
 pub(crate) mod threads;
 mod user32;
@@ -471,6 +482,7 @@ pub struct ServicesState {
     pub(crate) hooks: Arc<threads::SchedulerHooks>,
     /// Functions registered with `atexit`, run in reverse order by `_cexit`.
     atexit: Mutex<Vec<u64>>,
+    exe_tls_exit: Mutex<(bool, Option<u64>)>,
     /// The process environment the kernel32 services maintain, insertion
     /// ordered with the original name casing preserved. Lookups are
     /// case-insensitive, as the Windows environment is. Starts empty: no
@@ -641,6 +653,7 @@ impl ServicesState {
             threads: Mutex::default(),
             hooks: Arc::default(),
             atexit: Mutex::default(),
+            exe_tls_exit: Mutex::default(),
             environment: Mutex::default(),
             crt_environment: Mutex::default(),
             spawn_image: Mutex::new(None),
@@ -1145,6 +1158,24 @@ fn cell_memory(result: Result<u64, ExitReason>) -> Result<u64, MemoryError> {
 /// Register the services generated from `runtime/services.txt` and the
 /// hand-written fixture services.
 pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<ServicesState>) {
+    msvc_exception_query::register(registry);
+    msvc_rtti::register(registry);
+    dstorage_identity::register(registry);
+    // The runtime does not yet expose a guest std::set_terminate handler.
+    // Model the default terminate/abort path only, never return to the caller.
+    let wave12_terminate = Arc::clone(&state);
+    registry.register_with_status(
+        "vcruntime140.dll",
+        "__std_terminate",
+        crate::imports::ServiceStatus::Partial,
+        move |_, _, _| {
+            Err(crate::cpu::ExitReason::ProcessExit(
+                wave12_terminate.exit_process(3),
+            ))
+        },
+    );
+
+    mf_attributes::register(registry, &state);
     crate::runtime_table::register(registry, &state);
     xaudio2::register(registry, &state);
     registry.hooks = Some(Arc::clone(&state.hooks));
@@ -1358,6 +1389,12 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     files::register(registry, &state);
     console::register(registry, &state);
     graphics::register(registry, &state);
+    texture_layout_fixture::register(registry);
+    bink_playback_fixture::register(registry, &state);
+    audio_hal_fixture::register(registry);
+    ffx_loader_public::register(registry);
+    d3d_root_blob::register(registry);
+    gameinput_v0::register(registry, &state);
     crt::register(registry);
     msvc_stl::register_vcruntime_memory(registry);
     crt::register_heap(registry, &state);
@@ -1710,7 +1747,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     );
     winsock::register(registry, &state);
     winhttp::register(registry, &state);
-    http_request::register(registry);
+    http_request::register(registry, &state);
     media_foundation::register(registry, &state);
     task_fixture::register(registry, &state);
     platform_fixture::register(registry, &state);

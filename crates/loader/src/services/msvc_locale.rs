@@ -326,6 +326,62 @@ fn prepare(memory: &mut GuestMemory, shared: &Shared) -> Result<(), ExitReason> 
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, shared: Shared) {
+    // _Makeloc category::none: no facet construction is requested. The
+    // existing _Locinfo constructor represents its supported C locale by an
+    // all-zero 64-byte object. Refuse foreign layouts and nonempty vectors.
+    let wave24_locale = Arc::clone(&shared);
+    registry.register_with_status(
+        MODULE,
+        "?_Makeloc@_Locimp@locale@std@@CAPEAV123@AEBV_Locinfo@3@HPEAV123@PEBV23@@Z",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if args.rcx == 0 || args.r8 == 0 || args.rdx as u32 != 0 || args.r9 != 0 {
+                return Err(LIMIT);
+            }
+            let mut locinfo = [0u8; 64];
+            memory
+                .read_bytes(args.rcx, &mut locinfo)
+                .map_err(ExitReason::MemoryFault)?;
+            if locinfo.iter().any(|&b| b != 0) {
+                return Err(LIMIT);
+            }
+            prepare(memory, &wave24_locale)?;
+            let state = wave24_locale.lock().expect("Microsoft locale lock");
+            let p = args.r8;
+            if p == state.classic_locimp
+                || p == state.global
+                || state.vftable == 0
+                || memory.read_u64(p).map_err(ExitReason::MemoryFault)? != state.vftable
+                || memory
+                    .read_u32(field(p, REFS)?)
+                    .map_err(ExitReason::MemoryFault)?
+                    == 0
+                || memory
+                    .read_u64(field(p, FACETVEC)?)
+                    .map_err(ExitReason::MemoryFault)?
+                    != 0
+                || memory
+                    .read_u64(field(p, FACETCOUNT)?)
+                    .map_err(ExitReason::MemoryFault)?
+                    != 0
+                || memory
+                    .read_u32(field(p, CATMASK)?)
+                    .map_err(ExitReason::MemoryFault)?
+                    != 0
+                || memory
+                    .read_u8(field(p, XPARENT)?)
+                    .map_err(ExitReason::MemoryFault)?
+                    != 0
+            {
+                return Err(LIMIT);
+            }
+            memory
+                .write_u64(field(p, NAME)?, state.name_c)
+                .map_err(ExitReason::MemoryFault)?;
+            Ok(p)
+        },
+    );
+
     // Bounded basic_ios::imbue: no streambuf or registered event callbacks.
     // The old wrapper's reference transfers to the returned locale; the
     // installed locale gains a reference. Other paths require pubimbue and

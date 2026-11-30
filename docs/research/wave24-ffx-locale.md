@@ -1,0 +1,7 @@
+# Wave 24: public FidelityFX loader and bounded locale setup
+
+Public evidence: https://github.com/microsoft/Xbox-GDK-Samples/tree/main/Samples/Graphics/AMD_FSR documents the Xbox loader name and shared function table. The GPUOpen FidelityFX SDK public headers `ffx_api.h` and `ffx_upscale.h` specify the x64 common descriptors and errors. This is an original implementation of provider discovery (zero providers), the public scalar ratio/resolution/jitter queries, and documented failure paths for context operations. No GPU provider, FSR compute implementation, or compatibility with platform-specific chained descriptors is claimed. The sample establishes a modern shared ABI; older loader revisions still need independent conformance testing. All four registrations are partial. Creation, destruction and dispatch cannot succeed in this environment.
+
+The fifth registration, `_Makeloc`, only handles category::none with the existing synthesized C `_Locinfo` and an empty nontransparent `_Locimp`. Full locale facets and `_Throw_C_error` remain outstanding. The zero-filled `_Locinfo` is Xenora's existing synthetic representation, not the native full object layout.
+
+Sources: Microsoft STL `stl/src/locale.cpp`, `stl/inc/xlocale`, `stl/inc/xlocinfo`; GPUOpen FidelityFX public API headers and Microsoft Xbox GDK AMD_FSR sample. Synthetic regressions only. Registry coverage is not execution compatibility.

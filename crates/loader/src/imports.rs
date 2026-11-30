@@ -954,13 +954,18 @@ impl ImportRegistry {
 
     /// Register a service that leaves the CPU in the state it chooses: the
     /// dispatcher neither returns to the caller nor checks preserved registers.
-    pub(crate) fn register_context_service(
+    pub(crate) fn register_context_service<F>(
         &mut self,
         module: &str,
         symbol: &str,
         status: ServiceStatus,
-        handler: fn(&Win64Args, &mut CpuState, &mut GuestMemory) -> Result<(), ExitReason>,
-    ) {
+        handler: F,
+    ) where
+        F: Fn(&Win64Args, &mut CpuState, &mut GuestMemory) -> Result<(), ExitReason>
+            + Send
+            + Sync
+            + 'static,
+    {
         self.register_with_status(module, symbol, status, move |args, cpu, memory| {
             handler(args, cpu, memory).map(|()| 0)
         });

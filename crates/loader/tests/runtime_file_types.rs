@@ -2332,3 +2332,935 @@ fn wave11_anonymous_pipe_mode_and_missing_server() {
     assert_eq!(g.call("SetNamedPipeHandleState", &[0, 0, 0, 0]), 0);
     assert_eq!(g.error(), 6);
 }
+
+#[test]
+fn wave12_exe_tls_cleanup_order_and_once_only() {
+    const API: &str = "api-ms-win-crt-runtime-l1-1-0.dll";
+    const REG: &str = "_register_thread_local_exe_atexit_callback";
+    const IMPORTS: &[(&str, &str)] = &[(API, REG), (API, "atexit"), (API, "_cexit")];
+    let out = SCRATCH + 0x100;
+    // TLS callback records RCX, RDX, R8, then sets an ordering marker.
+    let mut tls = vec![0x48, 0xb8];
+    tls.extend(out.to_le_bytes());
+    tls.extend([
+        0x48, 0x89, 0x08, 0x48, 0x89, 0x50, 8, 0x4c, 0x89, 0x40, 16, 0xc7, 0x40, 24, 1, 0, 0, 0,
+        0xc3,
+    ]);
+    // Ordinary cleanup copies the ordering marker and increments its count.
+    let mut ordinary = vec![0x48, 0xb8];
+    ordinary.extend(out.to_le_bytes());
+    ordinary.extend([0x8b, 0x48, 24, 0x89, 0x48, 28, 0xff, 0x40, 32, 0xc3]);
+    let mut g = Guest::new(IMPORTS, &[tls, ordinary]);
+    g.call(REG, &[support::routine(0)]);
+    assert_eq!(g.call("atexit", &[support::routine(1)]), 0);
+    g.call("_cexit", &[]);
+    assert_eq!(g.u64_at(out), 0);
+    assert_eq!(g.u64_at(out + 8), 0); // DLL_PROCESS_DETACH
+    assert_eq!(g.u64_at(out + 16), 0);
+    assert_eq!(g.u32_at(out + 24), 1);
+    assert_eq!(g.u32_at(out + 28), 1);
+    assert_eq!(g.u32_at(out + 32), 1);
+    g.memory.write_u32(out + 24, 0).unwrap();
+    g.call("_cexit", &[]);
+    assert_eq!(g.u32_at(out + 24), 0);
+    assert_eq!(g.u32_at(out + 32), 1);
+}
+
+#[test]
+fn wave12_normal_exit_runs_tls_and_quick_exit_does_not() {
+    const API: &str = "api-ms-win-crt-runtime-l1-1-0.dll";
+    const REG: &str = "_register_thread_local_exe_atexit_callback";
+    const IMPORTS: &[(&str, &str)] = &[
+        (API, REG),
+        (API, "exit"),
+        (API, "_c_exit"),
+        ("vcruntime140.dll", "__std_terminate"),
+    ];
+    let out = SCRATCH + 0x100;
+    let mut code = vec![0x48, 0xb8];
+    code.extend(out.to_le_bytes());
+    code.extend([0xc7, 0x00, 1, 0, 0, 0, 0xc3]);
+    let mut g = Guest::new(IMPORTS, &[code.clone()]);
+    g.call(REG, &[support::routine(0)]);
+    g.call("_c_exit", &[]);
+    assert_eq!(g.u32_at(out), 0);
+    assert_eq!(
+        g.run("exit", &[17]).1,
+        xenora_loader::cpu::ExitReason::ProcessExit(17)
+    );
+    assert_eq!(g.u32_at(out), 1);
+    let mut g = Guest::new(IMPORTS, &[code]);
+    g.call(REG, &[support::routine(0)]);
+    assert_eq!(
+        g.run("__std_terminate", &[]).1,
+        xenora_loader::cpu::ExitReason::ProcessExit(3)
+    );
+    assert_eq!(g.u32_at(out), 0);
+}
+
+#[test]
+fn wave12_media_attributes_integer_guid_and_lifetime() {
+    const MF: &str = "mfplat.dll";
+    const OBJ: &str = "xenora_mf_attributes.dll";
+    const IMPORTS: &[(&str, &str)] = &[
+        (MF, "MFCreateAttributes"),
+        (MF, "MFCreateMediaType"),
+        (OBJ, "SetUINT32"),
+        (OBJ, "GetUINT32"),
+        (OBJ, "GetUINT64"),
+        (OBJ, "GetItemType"),
+        (OBJ, "SetGUID"),
+        (OBJ, "GetGUID"),
+        (OBJ, "GetCount"),
+        (OBJ, "DeleteItem"),
+        (OBJ, "QueryInterface"),
+        (OBJ, "Release"),
+        (OBJ, "CopyAllItems"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let out = SCRATCH + 0x100;
+    let key = out + 32;
+    let key2 = out + 48;
+    let value = out + 64;
+    let result = out + 96;
+    g.memory.write_bytes(key, &[1; 16]).unwrap();
+    g.memory.write_bytes(key2, &[2; 16]).unwrap();
+    g.memory.write_bytes(value, &[3; 16]).unwrap();
+    assert_eq!(g.call("MFCreateAttributes", &[out, 4]), 0);
+    let a = g.u64_at(out);
+    assert_eq!(g.call("MFCreateMediaType", &[out]), 0);
+    let b = g.u64_at(out);
+    let table = g.u64_at(a);
+    assert_ne!(table, 0);
+    assert_ne!(g.u64_at(table + 21 * 8), 0);
+    assert_eq!(g.call("SetUINT32", &[a, key, 42]), 0);
+    assert_eq!(g.call("GetUINT32", &[a, key, result]), 0);
+    assert_eq!(g.u32_at(result), 42);
+    assert_eq!(g.call("GetItemType", &[a, key, result]), 0);
+    assert_eq!(g.u32_at(result), 19);
+    assert_eq!(g.call("GetUINT64", &[a, key, result]), 0xc00d36bd);
+    assert_eq!(g.call("SetGUID", &[a, key2, value]), 0);
+    assert_eq!(g.call("CopyAllItems", &[a, b]), 0);
+    assert_eq!(g.call("GetCount", &[b, result]), 0);
+    assert_eq!(g.u32_at(result), 2);
+    assert_eq!(g.call("GetGUID", &[b, key2, result]), 0);
+    assert_eq!(g.u64_at(result), 0x0303030303030303);
+    assert_eq!(g.call("DeleteItem", &[b, key]), 0);
+    assert_eq!(g.call("GetUINT32", &[b, key, result]), 0xc00d36e6);
+    g.memory
+        .write_bytes(
+            value,
+            &[
+                0xa8, 0x0f, 0xae, 0x44, 0x31, 0xea, 0x09, 0x41, 0x8d, 0x2e, 0x4c, 0xae, 0x49, 0x97,
+                0xc5, 0x55,
+            ],
+        )
+        .unwrap();
+    assert_eq!(g.call("QueryInterface", &[a, value, out]), 0x80004002);
+    assert_eq!(g.u64_at(out), 0);
+    assert_eq!(g.call("QueryInterface", &[b, value, out]), 0);
+    assert_eq!(g.u64_at(out), b);
+    assert_eq!(g.call("Release", &[b]), 1);
+    assert_eq!(g.call("Release", &[b]), 0);
+    assert_eq!(g.call("Release", &[a]), 0);
+}
+
+#[test]
+fn wave13_idle_exception_state_is_thread_local() {
+    const EX: &str = "__current_exception";
+    const CTX: &str = "__current_exception_context";
+    const UNC: &str = "?uncaught_exception@std@@YA_NXZ";
+    const IMPORTS: &[(&str, &str)] = &[
+        ("vcruntime140.dll", EX),
+        ("vcruntime140.dll", CTX),
+        ("msvcp140.dll", UNC),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let a = g.call(EX, &[]);
+    let b = g.call(CTX, &[]);
+    assert_ne!(a, 0);
+    assert_ne!(a, b);
+    assert_eq!(g.u64_at(a), 0);
+    assert_eq!(g.u64_at(b), 0);
+    assert_eq!(g.call(UNC, &[]), 0);
+    assert_eq!(g.call(EX, &[]), a);
+    g.memory.write_u64(a, SCRATCH).unwrap();
+    assert_eq!(g.fails(UNC, &[]), support::RUNTIME_LIMIT);
+    g.memory.write_u64(a, 0).unwrap();
+    g.on(support::THREAD_B);
+    let other = g.call(EX, &[]);
+    assert_ne!(a, other);
+    assert_eq!(g.u64_at(other), 0);
+    assert_eq!(g.call(UNC, &[]), 0);
+    g.on(support::THREAD_A);
+    assert_eq!(g.call(EX, &[]), a);
+}
+
+#[test]
+fn wave13_trace_level_filter_and_literal_boundary() {
+    const IMPORTS: &[(&str, &str)] = &[
+        ("libHttpClient.GDK.dll", "HCSettingsGetTraceLevel"),
+        ("libHttpClient.GDK.dll", "HCSettingsSetTraceLevel"),
+        ("libHttpClient.GDK.dll", "HCTraceSetEtwEnabled"),
+        ("libHttpClient.GDK.dll", "HCTraceImplMessage"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let out = SCRATCH + 0x100;
+    let area = SCRATCH + 0x200;
+    let name = SCRATCH + 0x300;
+    let format = SCRATCH + 0x400;
+    assert_eq!(g.call("HCSettingsGetTraceLevel", &[out]), 0);
+    assert_eq!(g.u32_at(out), 0);
+    assert_eq!(g.call("HCTraceImplMessage", &[0, 4, 0]), 0);
+    assert_eq!(g.call("HCSettingsSetTraceLevel", &[6]), 0x80070057);
+    assert_eq!(g.call("HCSettingsSetTraceLevel", &[4]), 0);
+    assert_eq!(g.call("HCSettingsGetTraceLevel", &[out]), 0);
+    assert_eq!(g.u32_at(out), 4);
+    g.memory.write_bytes(name, b"Fixture\0").unwrap();
+    g.memory.write_u64(area, name).unwrap();
+    g.memory.write_u32(area + 8, 4).unwrap();
+    g.memory.write_bytes(format, b"literal 100%%\0").unwrap();
+    assert_eq!(g.call("HCTraceImplMessage", &[area, 4, format]), 0);
+    g.memory.write_bytes(format, b"unsupported %d\0").unwrap();
+    assert_eq!(g.call("HCTraceImplMessage", &[area, 5, format]), 0);
+    assert_eq!(
+        g.fails("HCTraceImplMessage", &[area, 4, format]),
+        support::RUNTIME_LIMIT
+    );
+    assert_eq!(g.call("HCTraceSetEtwEnabled", &[0]), 0);
+    assert_eq!(
+        g.fails("HCTraceSetEtwEnabled", &[1]),
+        support::RUNTIME_LIMIT
+    );
+}
+
+#[test]
+fn wave14_public_primary_rtti_chain() {
+    const CAST: &str = "__RTDynamicCast";
+    const IMPORTS: &[(&str, &str)] = &[("vcruntime140.dll", CAST)];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let base = SCRATCH;
+    let object = base + 0x10;
+    let table = base + 0x80;
+    let loc = base + 0x100;
+    let derived = base + 0x180;
+    let parent = base + 0x1c0;
+    let unrelated = base + 0x200;
+    let hierarchy = base + 0x240;
+    let array = base + 0x280;
+    let d1 = base + 0x300;
+    let d2 = base + 0x340;
+    g.memory.write_u64(object, table).unwrap();
+    g.memory.write_u64(table - 8, loc).unwrap();
+    for (i, v) in [1u32, 0, 0, 0x180, 0x240, 0x100].into_iter().enumerate() {
+        g.memory.write_u32(loc + 4 * i as u64, v).unwrap();
+    }
+    for (addr, name) in [
+        (derived, b".?AVDerived@@\0".as_slice()),
+        (parent, b".?AVParent@@\0".as_slice()),
+        (unrelated, b".?AVOther@@\0".as_slice()),
+    ] {
+        g.memory.write_bytes(addr + 16, name).unwrap();
+    }
+    for (i, v) in [0u32, 0, 2, 0x280].into_iter().enumerate() {
+        g.memory.write_u32(hierarchy + 4 * i as u64, v).unwrap();
+    }
+    g.memory.write_u32(array, 0x300).unwrap();
+    g.memory.write_u32(array + 4, 0x340).unwrap();
+    for (addr, rva, count) in [(d1, 0x180u32, 1u32), (d2, 0x1c0, 0)] {
+        for (i, v) in [rva, count, 0, u32::MAX, 0, 0x40].into_iter().enumerate() {
+            g.memory.write_u32(addr + 4 * i as u64, v).unwrap();
+        }
+    }
+    assert_eq!(g.call(CAST, &[object, 0, parent, derived, 0]), object);
+    assert_eq!(g.call(CAST, &[object, 0, derived, parent, 0]), object);
+    assert_eq!(g.call(CAST, &[object, 0, parent, unrelated, 0]), 0);
+    assert_eq!(g.call(CAST, &[0, 0, parent, derived, 0]), 0);
+    assert_eq!(
+        g.fails(CAST, &[object, 0, parent, unrelated, 1]),
+        support::RUNTIME_LIMIT
+    );
+    g.memory.write_u32(hierarchy + 4, 1).unwrap();
+    assert_eq!(
+        g.fails(CAST, &[object, 0, parent, derived, 0]),
+        support::RUNTIME_LIMIT
+    );
+}
+
+#[test]
+fn wave14_http_async_offline_and_cleanup() {
+    const IMPORTS: &[(&str, &str)] = &[
+        ("libHttpClient.GDK.dll", "HCInitialize"),
+        ("libHttpClient.GDK.dll", "HCIsInitialized"),
+        ("libHttpClient.GDK.dll", "HCHttpCallCreate"),
+        ("libHttpClient.GDK.dll", "HCHttpCallRequestSetUrl"),
+        ("libHttpClient.GDK.dll", "HCHttpCallPerformAsync"),
+        (
+            "libHttpClient.GDK.dll",
+            "HCHttpCallResponseGetNetworkErrorCode",
+        ),
+        ("libHttpClient.GDK.dll", "HCHttpCallCloseHandle"),
+        ("libHttpClient.GDK.dll", "HCCleanupAsync"),
+        ("xgameruntime.dll", "XTaskQueueCreate"),
+        ("xgameruntime.dll", "XTaskQueueDispatch"),
+        ("xgameruntime.dll", "XAsyncGetStatus"),
+    ];
+    // Completion callback writes one to the caller-owned counter, then returns.
+    let callback = vec![0x48, 0x8b, 0x41, 0x08, 0xc7, 0x00, 1, 0, 0, 0, 0xc3];
+    let mut g = Guest::new(IMPORTS, &[callback]);
+    let queue_out = SCRATCH + 0x10;
+    let handle_out = SCRATCH + 0x20;
+    let block = SCRATCH + 0x100;
+    let cleanup = SCRATCH + 0x180;
+    let flag = SCRATCH + 0x200;
+    let method = SCRATCH + 0x300;
+    let url = SCRATCH + 0x400;
+    assert_eq!(g.call("XTaskQueueCreate", &[0, 0, queue_out]), 0);
+    let q = g.u64_at(queue_out);
+    for b in [block, cleanup] {
+        g.memory.write_bytes(b, &[0; 56]).unwrap();
+        g.memory.write_u64(b, q).unwrap();
+    }
+    g.memory.write_u64(block + 8, flag).unwrap();
+    g.memory.write_u64(block + 16, support::routine(0)).unwrap();
+    g.memory.write_bytes(method, b"GET\0").unwrap();
+    g.memory
+        .write_bytes(url, b"https://example.invalid/fixture\0")
+        .unwrap();
+    assert_eq!(g.call("HCInitialize", &[0]), 0);
+    assert_eq!(g.call("HCHttpCallCreate", &[handle_out]), 0);
+    let call = g.u64_at(handle_out);
+    assert_eq!(g.call("HCHttpCallRequestSetUrl", &[call, method, url]), 0);
+    assert_eq!(g.call("HCCleanupAsync", &[cleanup]), 0x80004005);
+    assert_eq!(g.call("HCHttpCallPerformAsync", &[call, block]), 0);
+    assert_eq!(g.call("XAsyncGetStatus", &[block, 0]), 0x800704cf);
+    assert_eq!(g.u32_at(flag), 0);
+    assert_eq!(g.call("XTaskQueueDispatch", &[q, 1, 0]), 1);
+    assert_eq!(g.u32_at(flag), 1);
+    assert_eq!(
+        g.call(
+            "HCHttpCallResponseGetNetworkErrorCode",
+            &[call, flag + 8, flag + 12]
+        ),
+        0
+    );
+    assert_eq!(g.u32_at(flag + 8), 0x800704cf);
+    assert_eq!(g.call("HCHttpCallPerformAsync", &[call, block]), 0x80070057);
+    assert_eq!(g.call("HCHttpCallCloseHandle", &[call]), 0);
+    assert_eq!(g.call("HCCleanupAsync", &[cleanup]), 0);
+    assert_eq!(g.call("XAsyncGetStatus", &[cleanup, 0]), 0);
+    assert_eq!(g.call("HCIsInitialized", &[]), 0);
+}
+
+#[test]
+fn wave15_pcm_source_reader_and_sample_lifetime() {
+    const MF: &str = "mfplat.dll";
+    const P: &str = "xenora_mf_pcm.dll";
+    const A: &str = "xenora_mf_attributes.dll";
+    const I: &[(&str, &str)] = &[
+        (MF, "MFCreateSourceResolver"),
+        ("mfreadwrite.dll", "MFCreateSourceReaderFromMediaSource"),
+        (P, "CreateObjectFromURL"),
+        (P, "GetNativeMediaType"),
+        (P, "ReadSample"),
+        (P, "SampleContiguous"),
+        (P, "BufferLock"),
+        (P, "BufferUnlock"),
+        (P, "BufferRelease"),
+        (P, "SampleRelease"),
+        (P, "ReaderRelease"),
+        (P, "SourceRelease"),
+        (P, "ResolverRelease"),
+        (P, "GetStreamSelection"),
+        (A, "GetUINT32"),
+        (A, "Release"),
+        ("kernel32.dll", "CreateFileW"),
+        ("kernel32.dll", "WriteFile"),
+        ("kernel32.dll", "CloseHandle"),
+    ];
+    let mut g = Guest::new(I, &[]);
+    let path = SCRATCH + 0x100;
+    let data = SCRATCH + 0x200;
+    let out = SCRATCH + 0x400;
+    let key = out + 0x100;
+    let wide: Vec<u8> = "C:\\fixture.wav"
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    g.memory.write_bytes(path, &wide).unwrap();
+    let mut wav = b"RIFF".to_vec();
+    wav.extend(40u32.to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(8000u32.to_le_bytes());
+    wav.extend(16000u32.to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(4u32.to_le_bytes());
+    wav.extend([1, 2, 3, 4]);
+    g.memory.write_bytes(data, &wav).unwrap();
+    let h = g.call("CreateFileW", &[path, 0xc0000000, 0, 0, 2, 0, 0]);
+    assert_ne!(h, u64::MAX);
+    assert_eq!(g.call("WriteFile", &[h, data, wav.len() as u64, out, 0]), 1);
+    assert_eq!(g.call("CloseHandle", &[h]), 1);
+    assert_eq!(g.call("MFCreateSourceResolver", &[out]), 0);
+    let resolver = g.u64_at(out);
+    assert_eq!(
+        g.call(
+            "CreateObjectFromURL",
+            &[resolver, path, 1, 0, out + 8, out + 16]
+        ),
+        0
+    );
+    assert_eq!(g.u32_at(out + 8), 0);
+    let src = g.u64_at(out + 16);
+    assert_eq!(
+        g.call("MFCreateSourceReaderFromMediaSource", &[src, 0, out]),
+        0
+    );
+    let reader = g.u64_at(out);
+    assert_eq!(g.call("GetStreamSelection", &[reader, 0, out + 8]), 0);
+    assert_eq!(g.u32_at(out + 8), 1);
+    assert_eq!(g.call("GetNativeMediaType", &[reader, 0, 0, out + 16]), 0);
+    let mt = g.u64_at(out + 16);
+    g.memory
+        .write_bytes(
+            key,
+            &[
+                0xe7, 0xea, 0xae, 0x5f, 0x90, 0x02, 0x31, 0x4c, 0x9e, 0x8a, 0xc5, 0x34, 0xf6, 0x8d,
+                0x9d, 0xba,
+            ],
+        )
+        .unwrap();
+    assert_eq!(g.call("GetUINT32", &[mt, key, out + 24]), 0);
+    assert_eq!(g.u32_at(out + 24), 8000);
+    assert_eq!(g.call("Release", &[mt]), 0);
+    assert_eq!(
+        g.call(
+            "ReadSample",
+            &[reader, 0, 0, out + 8, out + 16, out + 24, out + 32]
+        ),
+        0
+    );
+    assert_eq!(g.u32_at(out + 16), 0);
+    let sample = g.u64_at(out + 32);
+    assert_ne!(sample, 0);
+    assert_eq!(g.call("SampleContiguous", &[sample, out + 40]), 0);
+    let buffer = g.u64_at(out + 40);
+    assert_eq!(
+        g.call("BufferLock", &[buffer, out + 48, out + 56, out + 60]),
+        0
+    );
+    assert_eq!(g.u32_at(out + 60), 4);
+    let payload = g.u64_at(out + 48);
+    assert_eq!(g.u32_at(payload), 0x04030201);
+    assert_eq!(g.call("BufferUnlock", &[buffer]), 0);
+    assert_eq!(g.call("BufferRelease", &[buffer]), 1);
+    assert_eq!(g.call("SampleRelease", &[sample]), 0);
+    assert_eq!(
+        g.call(
+            "ReadSample",
+            &[reader, 0, 0, out + 8, out + 16, out + 24, out + 32]
+        ),
+        0
+    );
+    assert_eq!(g.u32_at(out + 16), 2);
+    assert_eq!(g.u64_at(out + 32), 0);
+    assert_eq!(g.u64_at(out + 24), 2500);
+    assert_eq!(g.call("ReaderRelease", &[reader]), 0);
+    assert_eq!(g.call("SourceRelease", &[src]), 0);
+    assert_eq!(g.call("ResolverRelease", &[resolver]), 0);
+}
+
+#[test]
+fn wave17_storage_factory_identity() {
+    const D: &str = "xcrdapi.dll";
+    const P: &str = "xenora_dstorage_identity.dll";
+    const IMPORTS: &[(&str, &str)] = &[
+        (D, "DStorageGetFactory"),
+        (P, "StorageQueryInterface"),
+        (P, "StorageAddRef"),
+        (P, "StorageRelease"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let iid = SCRATCH + 0x100;
+    let out = iid + 32;
+    let unsupported = iid + 48;
+    g.memory
+        .write_bytes(iid, &[0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46])
+        .unwrap();
+    g.memory.write_bytes(unsupported, &[0x12; 16]).unwrap();
+    assert_eq!(
+        g.call("DStorageGetFactory", &[unsupported, out]),
+        0x80004002
+    );
+    assert_eq!(g.u64_at(out), 0);
+    assert_eq!(g.call("DStorageGetFactory", &[iid, out]), 0);
+    let f = g.u64_at(out);
+    assert_ne!(f, 0);
+    let table = g.u64_at(f);
+    assert_ne!(g.u64_at(table), 0);
+    assert_ne!(g.u64_at(table + 16), 0);
+    assert_eq!(g.call("DStorageGetFactory", &[iid, out]), 0);
+    assert_eq!(g.u64_at(out), f);
+    assert_eq!(g.call("StorageQueryInterface", &[f, iid, out]), 0);
+    assert_eq!(g.u64_at(out), f);
+    assert_eq!(g.call("StorageAddRef", &[f]), 4);
+    assert_eq!(
+        g.call("StorageQueryInterface", &[f, unsupported, out]),
+        0x80004002
+    );
+    assert_eq!(g.u64_at(out), 0);
+    for expected in (0..4).rev() {
+        assert_eq!(g.call("StorageRelease", &[f]), expected);
+    }
+    assert_eq!(g.call("DStorageGetFactory", &[iid, out]), 0);
+    assert_eq!(g.u64_at(out), f);
+    assert_eq!(g.call("StorageRelease", &[f]), 0);
+    assert_eq!(g.call("DStorageGetFactory", &[iid, 0]), 0x80004003);
+}
+
+#[test]
+fn wave19_gameinput_empty_device_lifetime() {
+    const D: &str = "gameinput.dll";
+    const P: &str = "xenora_gameinput_v0.dll";
+    const IMPORTS: &[(&str, &str)] = &[
+        (D, "GameInputCreate"),
+        (P, "InputQueryInterface"),
+        (P, "InputAddRef"),
+        (P, "InputRelease"),
+        (P, "InputGetCurrentTimestamp"),
+        (P, "InputGetCurrentReading"),
+        (P, "InputFindDeviceFromId"),
+        (P, "InputCreateAggregateDevice"),
+        (P, "InputSetFocusPolicy"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let out = SCRATCH + 0x100;
+    let iid = out + 32;
+    g.memory
+        .write_bytes(
+            iid,
+            &[
+                0x7e, 0x2a, 0xbe, 0x11, 0x54, 0x42, 0x5a, 0x44, 0x9c, 0x09, 0xff, 0xc4, 0x0f, 0,
+                0x69, 0x18,
+            ],
+        )
+        .unwrap();
+    assert_eq!(g.call("GameInputCreate", &[0]), 0x80004003);
+    assert_eq!(g.call("GameInputCreate", &[out]), 0);
+    let p = g.u64_at(out);
+    assert_ne!(p, 0);
+    let table = g.u64_at(p);
+    for i in 0..22 {
+        assert_ne!(g.u64_at(table + 8 * i), 0);
+    }
+    assert_eq!(g.call("InputQueryInterface", &[p, iid, out]), 0);
+    assert_eq!(g.u64_at(out), p);
+    assert_eq!(
+        g.call("InputGetCurrentReading", &[p, 0x40000, 0, out]),
+        0x838a0003
+    );
+    assert_eq!(g.u64_at(out), 0);
+    assert_eq!(g.call("InputFindDeviceFromId", &[p, iid, out]), 0x838a0002);
+    assert_eq!(g.u64_at(out), 0);
+    assert_eq!(
+        g.call("InputCreateAggregateDevice", &[p, 0x40000, out]),
+        0x80004001
+    );
+    let first = g.call("InputGetCurrentTimestamp", &[p]);
+    assert!(g.call("InputGetCurrentTimestamp", &[p]) >= first);
+    assert_eq!(g.call("InputSetFocusPolicy", &[p, 1]), 0);
+    assert_eq!(g.call("InputAddRef", &[p]), 3);
+    for n in (0..3).rev() {
+        assert_eq!(g.call("InputRelease", &[p]), n);
+    }
+    assert_eq!(g.call("GameInputCreate", &[out]), 0);
+    assert_eq!(g.u64_at(out), p);
+    assert_eq!(g.call("InputRelease", &[p]), 0);
+}
+
+#[test]
+fn wave19_gameinput_empty_callback_lifecycle() {
+    const D: &str = "gameinput.dll";
+    const P: &str = "xenora_gameinput_v0.dll";
+    const IMPORTS: &[(&str, &str)] = &[
+        (D, "GameInputCreate"),
+        (P, "InputRegisterDeviceCallback"),
+        (P, "InputStopCallback"),
+        (P, "InputUnregisterCallback"),
+        (P, "InputRelease"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[vec![0xc3]]);
+    let out = SCRATCH + 0x100;
+    let token = out + 8;
+    assert_eq!(g.call("GameInputCreate", &[out]), 0);
+    let p = g.u64_at(out);
+    assert_eq!(
+        g.call(
+            "InputRegisterDeviceCallback",
+            &[p, 0, 0x40000, 1, 2, 0, support::routine(0), token]
+        ),
+        0
+    );
+    let t = g.u64_at(token);
+    assert_ne!(t, 0);
+    assert_eq!(g.call("InputStopCallback", &[p, t]), 0);
+    assert_eq!(g.call("InputUnregisterCallback", &[p, t, 0]), 1);
+    assert_eq!(g.call("InputUnregisterCallback", &[p, t, 0]), 0);
+    assert_eq!(
+        g.call(
+            "InputRegisterDeviceCallback",
+            &[p, 0, 0x40000, 1, 2, 0, 0, token]
+        ),
+        0x80070057
+    );
+    assert_eq!(g.u64_at(token), 0);
+    assert_eq!(g.call("InputRelease", &[p]), 0);
+}
+
+#[test]
+fn wave20_desktop_signature_blob_lifetime() {
+    const D: &str = "d3d12.dll";
+    const P: &str = "xenora_d3d_blob.dll";
+    const S: &str = "D3D12SerializeVersionedRootSignature";
+    const IMPORTS: &[(&str, &str)] = &[
+        (D, S),
+        (P, "BlobQueryInterface"),
+        (P, "BlobAddRef"),
+        (P, "BlobRelease"),
+        (P, "BlobGetBufferPointer"),
+        (P, "BlobGetBufferSize"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let desc = SCRATCH + 0x100;
+    let out = desc + 64;
+    let err = out + 8;
+    let iid = out + 32;
+    g.memory.write_bytes(desc, &[0; 48]).unwrap();
+    g.memory.write_u32(desc, 1).unwrap();
+    assert_eq!(g.call(S, &[desc, out, err]), 0);
+    let blob = g.u64_at(out);
+    assert_ne!(blob, 0);
+    assert_eq!(g.u64_at(err), 0);
+    assert_eq!(g.call("BlobGetBufferSize", &[blob]), 68);
+    let data = g.call("BlobGetBufferPointer", &[blob]);
+    assert_eq!(g.u32_at(data), 0x43425844);
+    assert_eq!(g.u32_at(data + 36), 0x30535452);
+    g.memory
+        .write_bytes(
+            iid,
+            &[
+                0x08, 0xfb, 0xa5, 0x8b, 0x95, 0x51, 0xe2, 0x40, 0xac, 0x58, 0x0d, 0x98, 0x9c, 0x3a,
+                0x01, 0x02,
+            ],
+        )
+        .unwrap();
+    assert_eq!(g.call("BlobQueryInterface", &[blob, iid, out]), 0);
+    assert_eq!(g.u64_at(out), blob);
+    assert_eq!(g.call("BlobRelease", &[blob]), 1);
+    assert_eq!(g.call("BlobRelease", &[blob]), 0);
+    g.memory.write_u32(desc, 99).unwrap();
+    assert_eq!(g.call(S, &[desc, out, err]), 0x80070057);
+    assert_eq!(g.u64_at(out), 0);
+    let e = g.u64_at(err);
+    assert_ne!(e, 0);
+    assert!(g.call("BlobGetBufferSize", &[e]) > 1);
+    assert_eq!(g.call("BlobRelease", &[e]), 0);
+}
+
+#[test]
+fn wave23_six_noreturn_stl_helpers() {
+    use support::{Guest, SCRATCH};
+    const IMPORTS: &[(&str, &str)] = &[
+        ("msvcp140.dll", "?_Xbad_alloc@std@@YAXXZ"),
+        ("msvcp140.dll", "?_Xbad_function_call@std@@YAXXZ"),
+        ("msvcp140.dll", "?_Xinvalid_argument@std@@YAXPEBD@Z"),
+        ("msvcp140.dll", "?_Xlength_error@std@@YAXPEBD@Z"),
+        ("msvcp140.dll", "?_Xout_of_range@std@@YAXPEBD@Z"),
+        ("msvcp140.dll", "?_Xruntime_error@std@@YAXPEBD@Z"),
+    ];
+    for &(_, symbol) in IMPORTS {
+        let mut g = Guest::new(IMPORTS, &[]);
+        g.memory
+            .write_bytes(SCRATCH, b"wave23 original test\0")
+            .unwrap();
+        let _ = g.fails(symbol, &[SCRATCH]);
+    }
+}
+
+#[test]
+fn wave24_fidelityfx_public_queries_and_unavailable_provider() {
+    use support::{Guest, SCRATCH};
+    const IMPORTS: &[(&str, &str)] = &[
+        ("amd_fidelityfx_loader_xbox.dll", "ffxQuery"),
+        ("amd_fidelityfx_loader_xbox.dll", "ffxCreateContext"),
+        ("amd_fidelityfx_loader_xbox.dll", "ffxDestroyContext"),
+        ("amd_fidelityfx_loader_xbox.dll", "ffxDispatch"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let d = SCRATCH;
+    let out = d + 128;
+    let ctx = d + 160;
+    g.memory.write_u64(d, 4).unwrap();
+    g.memory.write_u64(d + 32, out).unwrap();
+    g.memory.write_u64(out, 12).unwrap();
+    assert_eq!(g.call("ffxQuery", &[0, d]), 0);
+    assert_eq!(g.u64_at(out), 0);
+    g.memory.write_u64(d, 0x10002).unwrap();
+    g.memory.write_u32(d + 16, 1).unwrap();
+    g.memory.write_u64(d + 24, out).unwrap();
+    assert_eq!(g.call("ffxQuery", &[0, d]), 0);
+    assert_eq!(g.u32_at(out), 1.5f32.to_bits());
+    g.memory.write_u64(d, 0x10003).unwrap();
+    g.memory.write_u32(d + 16, 3840).unwrap();
+    g.memory.write_u32(d + 20, 2160).unwrap();
+    g.memory.write_u32(d + 24, 1).unwrap();
+    g.memory.write_u64(d + 32, out).unwrap();
+    g.memory.write_u64(d + 40, out + 8).unwrap();
+    assert_eq!(g.call("ffxQuery", &[0, d]), 0);
+    assert_eq!(g.u32_at(out), 2560);
+    assert_eq!(g.u32_at(out + 8), 1440);
+    g.memory.write_u64(d + 40, 0x123).unwrap();
+    g.memory.write_u32(out, 99).unwrap();
+    assert_eq!(g.call("ffxQuery", &[0, d]), 6);
+    assert_eq!(g.u32_at(out), 99);
+    g.memory.write_u64(d, 0x10000).unwrap();
+    g.memory.write_u64(ctx, 0).unwrap();
+    assert_eq!(g.call("ffxCreateContext", &[ctx, d, 0]), 4);
+    assert_eq!(g.u64_at(ctx), 0);
+    assert_eq!(g.call("ffxDestroyContext", &[ctx, 0]), 6);
+    assert_eq!(g.call("ffxDispatch", &[ctx, d]), 6);
+    assert_eq!(g.call("ffxQuery", &[0, 0]), 6);
+}
+#[test]
+fn wave24_locale_none_uses_c_name_without_facets() {
+    use support::{Guest, SCRATCH};
+    const NEW: &str = "?_New_Locimp@_Locimp@locale@std@@CAPEAV123@_N@Z";
+    const MAKE: &str = "?_Makeloc@_Locimp@locale@std@@CAPEAV123@AEBV_Locinfo@3@HPEAV123@PEBV23@@Z";
+    const CTOR: &str = "??0_Locinfo@std@@QEAA@HPEBD@Z";
+    const IMPORTS: &[(&str, &str)] = &[
+        ("msvcp140.dll", NEW),
+        ("msvcp140.dll", MAKE),
+        ("msvcp140.dll", CTOR),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let o = g.call(NEW, &[0]);
+    g.memory.write_bytes(SCRATCH + 128, b"C\0").unwrap();
+    g.call(CTOR, &[SCRATCH, 0, SCRATCH + 128]);
+    let name = g.u64_at(o + 40);
+    assert_eq!(g.memory.read_u8(name).unwrap(), b'*');
+    assert_eq!(g.call(MAKE, &[SCRATCH, 0, o, 0]), o);
+    let name = g.u64_at(o + 40);
+    assert_eq!(g.memory.read_u8(name).unwrap(), b'C');
+    assert_eq!(g.u64_at(o + 24), 0);
+    assert_eq!(g.fails(MAKE, &[SCRATCH, 63, o, 0]), support::RUNTIME_LIMIT);
+}
+
+#[test]
+fn wave25_system_error_helpers_are_noreturn() {
+    use support::Guest;
+    const C: &str = "?_Throw_C_error@std@@YAXH@Z";
+    const CPP: &str = "?_Throw_Cpp_error@std@@YAXH@Z";
+    const IMPORTS: &[(&str, &str)] = &[("msvcp140.dll", C), ("msvcp140.dll", CPP)];
+    for (symbol, code) in [(C, 1), (C, 2), (C, 3), (C, 4), (CPP, 0), (CPP, 6)] {
+        let mut g = Guest::new(IMPORTS, &[]);
+        let _ = g.fails(symbol, &[code]);
+    }
+    let mut g = Guest::new(IMPORTS, &[]);
+    assert_eq!(g.fails(C, &[0]), xenora_loader::ExitReason::ProcessExit(3));
+}
+
+#[test]
+fn wave26_audio_fixture_heap_and_shape() {
+    use support::{Guest, SCRATCH};
+    const D: &str = "xenora_audio_fixture.dll";
+    const I: &[(&str, &str)] = &[
+        (D, "HeapCreate"),
+        (D, "HeapDestroy"),
+        (D, "ApuAlloc"),
+        (D, "ApuFree"),
+        (D, "MapVirtual"),
+        (D, "MapApu"),
+        (D, "IsValid"),
+        (D, "ShapeAlloc"),
+        (D, "ShapeFree"),
+    ];
+    let mut g = Guest::new(I, &[]);
+    let o = SCRATCH + 64;
+    assert_eq!(g.call("HeapCreate", &[4096, o]), 0);
+    let h = g.u64_at(o);
+    assert_eq!(g.call("ApuAlloc", &[h, 128, 64, o]), 0);
+    let p = g.u64_at(o);
+    assert_eq!(p % 64, 0);
+    assert_eq!(g.call("IsValid", &[h, p + 127, 1]), 1);
+    assert_eq!(g.call("IsValid", &[h, p + 127, 2]), 0);
+    assert_eq!(g.call("MapVirtual", &[h, p + 8, 16, o]), 0);
+    let off = g.u64_at(o);
+    assert_eq!(g.call("MapApu", &[h, off, 16, o]), 0);
+    assert_eq!(g.u64_at(o), p + 8);
+    assert_eq!(g.call("ShapeAlloc", &[h, 2, o]), 0);
+    let shape = g.u64_at(o);
+    assert_ne!(p, shape);
+    assert_eq!(g.call("ApuFree", &[h, shape]), 0x80070057);
+    assert_eq!(g.call("HeapDestroy", &[h]), 0x800700aa);
+    assert_eq!(g.call("ShapeFree", &[h, shape]), 0);
+    assert_eq!(g.call("ApuFree", &[h, p]), 0);
+    assert_eq!(g.call("IsValid", &[h, p, 1]), 0);
+    assert_eq!(g.call("HeapDestroy", &[h]), 0);
+}
+#[test]
+fn wave26_audio_fixture_queue_and_dsp() {
+    use support::{Guest, SCRATCH};
+    const D: &str = "xenora_audio_fixture.dll";
+    const I: &[(&str, &str)] = &[
+        (D, "QueueConnect"),
+        (D, "QueueEnqueue"),
+        (D, "QueueResultCount"),
+        (D, "QueueDequeue"),
+        (D, "QueueDisconnect"),
+        (D, "DspConnect"),
+        (D, "DspActivate"),
+        (D, "DspSubmit"),
+        (D, "DspDeactivate"),
+        (D, "DspDisconnect"),
+    ];
+    let mut g = Guest::new(I, &[]);
+    let o = SCRATCH + 64;
+    let p = SCRATCH + 128;
+    let dst = SCRATCH + 256;
+    g.memory.write_bytes(p, &[0xe8, 3, 0xb8, 11]).unwrap(); // 1000, 3000
+    assert_eq!(g.call("QueueConnect", &[1, o]), 0);
+    let q = g.u64_at(o);
+    assert_eq!(g.call("QueueEnqueue", &[q, p, 2, 16384]), 0);
+    assert_eq!(g.call("QueueEnqueue", &[q, p, 2, 16384]), 0x800700aa);
+    assert_eq!(g.call("QueueResultCount", &[q, o]), 0);
+    assert_eq!(g.u64_at(o), 1);
+    assert_eq!(g.call("QueueDequeue", &[q, dst, 1, o]), 0x8007007a);
+    assert_eq!(g.call("QueueDequeue", &[q, dst, 2, o]), 0);
+    assert_eq!(g.u64_at(o), 2);
+    assert_eq!(g.u16_at(dst), 500);
+    assert_eq!(g.u16_at(dst + 2), 1500);
+    assert_eq!(g.call("QueueDisconnect", &[q]), 0);
+    assert_eq!(g.call("DspConnect", &[1, o]), 0);
+    let c = g.u64_at(o);
+    assert_eq!(g.call("DspActivate", &[c, 1, o]), 0);
+    let s = g.u64_at(o);
+    assert_eq!(g.call("DspActivate", &[c, 1, o]), 0x800700aa);
+    assert_eq!(g.call("DspSubmit", &[s, p, 2, 32768]), 0);
+    assert_eq!(g.u16_at(p), 500);
+    assert_eq!(g.u16_at(p + 2), 2000);
+    assert_eq!(g.call("DspDisconnect", &[c]), 0x800700aa);
+    assert_eq!(g.call("DspDeactivate", &[s]), 0);
+    assert_eq!(g.call("DspDisconnect", &[c]), 0);
+}
+
+#[test]
+fn wave28_bink_fixture_packet_lifecycle() {
+    static IMPORTS: &[(&str, &str)] = &[
+        ("xenora_bink_fixture.dll", "OpenMemory"),
+        ("xenora_bink_fixture.dll", "Close"),
+        ("xenora_bink_fixture.dll", "InspectFrame"),
+        ("xenora_bink_fixture.dll", "RegisterPacketBuffer"),
+        ("xenora_bink_fixture.dll", "CopyVideoPacket"),
+        ("xenora_bink_fixture.dll", "NextFrame"),
+        ("xenora_bink_fixture.dll", "Goto"),
+        ("xenora_bink_fixture.dll", "FreeGlobals"),
+        ("xenora_bink_fixture.dll", "StartWorker"),
+        ("xenora_bink_fixture.dll", "SubmitPacketJob"),
+        ("xenora_bink_fixture.dll", "WaitPacketJob"),
+        ("xenora_bink_fixture.dll", "RequestStopWorkers"),
+        ("xenora_bink_fixture.dll", "JoinWorkers"),
+    ];
+    let mut g = support::Guest::new(IMPORTS, &[]);
+    let p = support::SCRATCH;
+    let o = p + 128;
+    let dst = p + 256;
+    let workers = p + 512;
+    let mut b = vec![0; 72];
+    b[..4].copy_from_slice(b"KB2f");
+    for (pos, v) in [
+        (4, 64u32),
+        (8, 3),
+        (12, 4),
+        (16, 3),
+        (20, 16),
+        (24, 16),
+        (28, 25),
+        (32, 1),
+        (44, 61),
+        (48, 64),
+        (52, 69),
+        (56, 72),
+    ] {
+        b[pos..pos + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    b[60..72].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    g.memory.write_bytes(p, &b).unwrap();
+    assert_eq!(g.call("OpenMemory", &[p, 72, o]), 0);
+    let h = g.u64_at(o);
+    assert_eq!(g.call("FreeGlobals", &[]), 0x800700aa);
+    assert_eq!(g.call("RegisterPacketBuffer", &[h, dst, 8]), 0);
+    assert_eq!(g.call("CopyVideoPacket", &[h, o]), 0x80070103);
+    assert_eq!(g.call("InspectFrame", &[h]), 0);
+    assert_eq!(g.call("CopyVideoPacket", &[h, o]), 0);
+    assert_eq!(g.u64_at(o), 4);
+    assert_eq!(g.u32_at(dst), 0x04030201);
+    assert_eq!(g.call("NextFrame", &[h, o]), 0);
+    assert_eq!(g.u64_at(o), 1);
+    g.memory.write_u32(workers, 3).unwrap();
+    assert_eq!(g.call("StartWorker", &[3]), 0);
+    assert_eq!(g.call("SubmitPacketJob", &[h, workers, 1]), 0);
+    assert_eq!(g.call("Close", &[h]), 0x800700aa);
+    assert_eq!(g.call("RequestStopWorkers", &[workers, 1]), 0);
+    assert_eq!(g.call("JoinWorkers", &[workers, 1]), 0x800700aa);
+    assert_eq!(g.call("WaitPacketJob", &[h]), 0);
+    assert_eq!(g.call("JoinWorkers", &[workers, 1]), 0);
+    assert_eq!(g.call("CopyVideoPacket", &[h, o]), 0);
+    assert_eq!(g.u32_at(dst), 0x08070605);
+    assert_eq!(g.call("Goto", &[h, 0, o]), 0);
+    assert_eq!(g.call("CopyVideoPacket", &[h, o]), 0x80070103);
+    assert_eq!(g.call("Close", &[h]), 0);
+    assert_eq!(g.call("FreeGlobals", &[]), 0);
+}
+
+#[test]
+fn wave29_texture_upload_fixture_roundtrip() {
+    const IMPORTS: &[(&str, &str)] = &[
+        ("xenora_texture_layout_fixture.dll", "TextureLayoutInfo"),
+        (
+            "xenora_texture_layout_fixture.dll",
+            "TextureSubresourceInfo",
+        ),
+        ("xenora_texture_layout_fixture.dll", "PackTexture"),
+        ("xenora_texture_layout_fixture.dll", "UnpackTexture"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let d = support::SCRATCH;
+    for (i, v) in [61u32, 3, 2, 1, 1].iter().enumerate() {
+        g.memory.write_u32(d + i as u64 * 4, *v).unwrap();
+    }
+    let info = d + 64;
+    let src = d + 160;
+    let pad = d + 256;
+    let out = d + 1024;
+    g.memory.write_bytes(src, &[1, 2, 3, 4, 5, 6]).unwrap();
+    assert_eq!(g.call("TextureLayoutInfo", &[d, info]), 0);
+    assert_eq!(
+        [g.u64_at(info), g.u64_at(info + 8), g.u64_at(info + 16)],
+        [1, 6, 512]
+    );
+    assert_eq!(g.call("TextureSubresourceInfo", &[d, 0, info]), 0);
+    assert_eq!(g.u64_at(info + 32), 256);
+    assert_eq!(g.call("PackTexture", &[d, src, 6, pad, 511]), 0x8007007a);
+    assert_eq!(g.call("PackTexture", &[d, src, 6, pad, 512]), 0);
+    assert_eq!(g.call("UnpackTexture", &[d, pad, 512, out, 6]), 0);
+    let mut b = [0; 6];
+    g.memory.read_bytes(out, &mut b).unwrap();
+    assert_eq!(b, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(g.call("TextureSubresourceInfo", &[d, 1, info]), 0x80070057);
+}

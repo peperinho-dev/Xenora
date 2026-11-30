@@ -67,6 +67,7 @@ struct Header {
     _trace: bool,
 }
 struct Call {
+    performed: bool,
     refs: u32,
     settings: Settings,
     method: Blob,
@@ -87,6 +88,7 @@ impl Call {
             }
         };
         Ok(Self {
+            performed: false,
             refs: 1,
             settings,
             method,
@@ -162,8 +164,9 @@ fn token(bytes: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
 }
 
-pub(super) fn register(registry: &mut ImportRegistry) {
+pub(super) fn register(registry: &mut ImportRegistry, runtime: &Arc<super::ServicesState>) {
     let shared = Arc::new(Mutex::new(Client::default()));
+    register_wave14_async(registry, &shared, runtime);
     register_response(registry, &shared);
     // Lifecycle plus the explicitly supported, pre-transport request surface.
     let state = Arc::clone(&shared);
@@ -570,19 +573,8 @@ pub(super) fn register(registry: &mut ImportRegistry) {
             Ok(0)
         },
     );
-    // The bounded offline runtime has no tracing backend: level Off.
-    registry.register_with_status(
-        DLL,
-        "HCSettingsGetTraceLevel",
-        ServiceStatus::Partial,
-        |args, _, memory| {
-            if !output(memory, args.rcx, 4)? {
-                return Ok(INVALID);
-            }
-            w32(memory, args.rcx, 0)?;
-            Ok(0)
-        },
-    );
+    // Bounded local trace configuration and diagnostics.
+    register_wave13_trace(registry);
 }
 
 // Response values are supplied by a guest-side synthetic provider only.
@@ -915,6 +907,166 @@ fn register_response(registry: &mut ImportRegistry, shared: &Arc<Mutex<Client>>)
             w64(memory, args.r8, h.name.ptr)?;
             w64(memory, args.r9, h.value.ptr)?;
             Ok(0)
+        },
+    );
+}
+
+// Public libHttpClient trace-level values (Off through Verbose). ETW has no
+// host equivalent here; local diagnostic output is a separate bounded sink.
+fn register_wave13_trace(registry: &mut ImportRegistry) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let level = Arc::new(AtomicU32::new(0));
+    let current = Arc::clone(&level);
+    registry.register_with_status(
+        DLL,
+        "HCSettingsGetTraceLevel",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            if !output(memory, args.rcx, 4)? {
+                return Ok(INVALID);
+            }
+            w32(memory, args.rcx, current.load(Ordering::Relaxed))?;
+            Ok(0)
+        },
+    );
+    let current = Arc::clone(&level);
+    registry.register_with_status(
+        DLL,
+        "HCSettingsSetTraceLevel",
+        ServiceStatus::Partial,
+        move |args, _, _| {
+            let value = args.rcx as u32;
+            if value > 5 {
+                return Ok(INVALID);
+            }
+            current.store(value, Ordering::Relaxed);
+            Ok(0)
+        },
+    );
+    registry.register_with_status(
+        DLL,
+        "HCTraceSetEtwEnabled",
+        ServiceStatus::Partial,
+        |args, _, _| {
+            // Disabling an unavailable ETW backend is valid; enabling it is
+            // not silently acknowledged as a supported tracing operation.
+            if args.rcx as u8 != 0 {
+                return Err(ExitReason::IllegalInstruction(0xFE));
+            }
+            Ok(0)
+        },
+    );
+    registry.register_with_status(
+        DLL,
+        "HCTraceImplMessage",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let severity = args.rdx as u32;
+            if severity > 5 {
+                return Err(ExitReason::IllegalInstruction(0xFE));
+            }
+            if severity == 0 || severity > level.load(Ordering::Relaxed) {
+                return Ok(0);
+            }
+            if args.rcx == 0 {
+                return Err(ExitReason::IllegalInstruction(0xFE));
+            }
+            let name = memory.read_u64(args.rcx).map_err(ExitReason::MemoryFault)?;
+            let verbosity = memory
+                .read_u32(
+                    args.rcx
+                        .checked_add(8)
+                        .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))?,
+                )
+                .map_err(ExitReason::MemoryFault)?;
+            if verbosity > 5 {
+                return Err(ExitReason::IllegalInstruction(0xFE));
+            }
+            if severity > verbosity {
+                return Ok(0);
+            }
+            let area = string(memory, name, 128)?.ok_or(ExitReason::IllegalInstruction(0xFE))?;
+            let format =
+                string(memory, args.r8, 4096)?.ok_or(ExitReason::IllegalInstruction(0xFE))?;
+            let mut literal = Vec::with_capacity(format.len());
+            let mut it = format.into_iter();
+            while let Some(byte) = it.next() {
+                if byte == b'%' && it.next() != Some(b'%') {
+                    // No variadic formatting claims until Win64 varargs are wired.
+                    return Err(ExitReason::IllegalInstruction(0xFE));
+                }
+                literal.push(byte);
+            }
+            // Debug formatting escapes guest control characters in host diagnostics.
+            eprintln!(
+                "xenora-hc-trace {} {:?}: {:?}",
+                severity,
+                String::from_utf8_lossy(&area),
+                String::from_utf8_lossy(&literal)
+            );
+            Ok(0)
+        },
+    );
+}
+
+// The synthetic HTTP client has no network transport. A request with a
+// configured URL can complete with ERROR_NETWORK_UNREACHABLE, never a
+// fabricated successful HTTP status. Cleanup is admitted only when no call
+// handles remain. Other lifecycle/racing operations remain unsupported.
+fn register_wave14_async(
+    registry: &mut ImportRegistry,
+    shared: &Arc<Mutex<Client>>,
+    runtime: &Arc<super::ServicesState>,
+) {
+    let state = Arc::clone(shared);
+    let services = Arc::clone(runtime);
+    registry.register_with_status(
+        DLL,
+        "HCHttpCallPerformAsync",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let mut s = state.lock().expect("HTTP state");
+            if s.initialized == 0 {
+                return Ok(FAIL);
+            }
+            let Some(c) = s.calls.get_mut(&args.rcx) else {
+                return Ok(INVALID);
+            };
+            if c.method.len == 0 || c.url.len == 0 || c.performed {
+                return Ok(INVALID);
+            }
+            const OFFLINE: u64 = 0x8007_04cf; // HRESULT_FROM_WIN32(ERROR_NETWORK_UNREACHABLE)
+            let result =
+                super::xasync::complete_native_offline(&services, memory, args.rdx, OFFLINE)?;
+            if result == 0 {
+                c.response.release(memory);
+                c.response = Response::default();
+                c.response.network_error = OFFLINE as u32;
+                c.response.platform_error = 1231;
+                c.performed = true;
+            }
+            Ok(result)
+        },
+    );
+    let state = Arc::clone(shared);
+    let services = Arc::clone(runtime);
+    registry.register_with_status(
+        DLL,
+        "HCCleanupAsync",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            let mut s = state.lock().expect("HTTP state");
+            if s.initialized == 0 || !s.calls.is_empty() {
+                return Ok(FAIL);
+            }
+            let result = super::xasync::complete_native_offline(&services, memory, args.rcx, 0)?;
+            if result == 0 {
+                s.initialized -= 1;
+                if s.initialized == 0 {
+                    s.defaults = Settings::default();
+                }
+            }
+            Ok(result)
         },
     );
 }
