@@ -1383,3 +1383,57 @@ fn wave4_wide_numeric_scan() {
     put_wide(&mut guest, format, "%s");
     guest.fails(SCAN, &[0, input, u64::MAX, format, 0, args]);
 }
+
+#[test]
+fn wave5_msvc_file_open() {
+    const NARROW: &str = "?_Fiopen@std@@YAPEAU_iobuf@@PEBDHH@Z";
+    const WIDE: &str = "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z";
+
+    const IMPORTS: &[(&str, &str)] = &[
+        ("msvcp140.dll", NARROW),
+        ("msvcp140.dll", WIDE),
+        ("ucrtbase.dll", "fwrite"),
+        ("ucrtbase.dll", "fread"),
+        ("ucrtbase.dll", "fclose"),
+        ("ucrtbase.dll", "_ftelli64"),
+        ("ucrtbase.dll", "_fseeki64"),
+    ];
+
+    let mut guest = Guest::new(IMPORTS, &[]);
+
+    let name = SCRATCH + 0x100;
+    let buffer = SCRATCH + 0x200;
+
+    guest.memory.write_bytes(name, b"C:\\wave5.bin\0").unwrap();
+
+    assert_eq!(guest.call(NARROW, &[name, 0x21, 0x40]), 0);
+
+    let file = guest.call(NARROW, &[name, 0x22, 0x40]);
+    assert_ne!(file, 0);
+
+    guest.memory.write_bytes(buffer, b"Xenora").unwrap();
+
+    assert_eq!(guest.call("fwrite", &[buffer, 1, 6, file]), 6);
+    assert_eq!(guest.call("fclose", &[file]) as i32, 0);
+
+    let name = wide(&mut guest, "C:\\wave5.bin");
+    let file = guest.call(WIDE, &[name, 0x25, 0x40]);
+
+    assert_ne!(file, 0);
+    assert_eq!(guest.call("_ftelli64", &[file]), 6);
+
+    assert_eq!(guest.call("_fseeki64", &[file, 0, 0]) as i32, 0);
+
+    let output = SCRATCH + 0x400;
+
+    assert_eq!(guest.call("fread", &[output, 1, 6, file]), 6);
+
+    for (i, byte) in b"Xenora".iter().enumerate() {
+        assert_eq!(guest.memory.read_u8(output + i as u64).unwrap(), *byte);
+    }
+
+    assert_eq!(guest.call("fclose", &[file]) as i32, 0);
+    assert_eq!(guest.call(WIDE, &[name, 0, 0x40]), 0);
+
+    guest.fails(WIDE, &[name, 0x21, 0x10]);
+}

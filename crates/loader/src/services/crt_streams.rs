@@ -2213,6 +2213,87 @@ impl StandardStreams {
 
     /// `tmpfile`: a stream open for reading and writing in binary, deleted
     /// when it closes.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_msvc_file(
+        &mut self,
+        memory: &mut GuestMemory,
+        drive: &mut ObjectState,
+        name: u64,
+        flags: u32,
+        protection: u32,
+        wide: bool,
+        default_binary: bool,
+    ) -> Outcome<u64> {
+        const IN: u32 = 0x01;
+        const OUT: u32 = 0x02;
+        const ATE: u32 = 0x04;
+        const APP: u32 = 0x08;
+        const TRUNC: u32 = 0x10;
+        const BINARY: u32 = 0x20;
+
+        if name == 0 {
+            return Ok(Err(Failed(0, EINVAL)));
+        }
+
+        // Only unrestricted sharing is currently supported.
+        if protection != 0x40 || flags & !0x3F != 0 {
+            return Err(RUNTIME_LIMIT);
+        }
+
+        let access = flags & !(ATE | BINARY);
+
+        let mut mode = match access {
+            x if x == IN => b"r".to_vec(),
+            x if x == OUT || x == OUT | TRUNC => b"w".to_vec(),
+            x if x == IN | OUT => b"r+".to_vec(),
+            x if x == IN | OUT | TRUNC => b"w+".to_vec(),
+            x if x == APP || x == OUT | APP => b"a".to_vec(),
+            x if x == IN | APP || x == IN | OUT | APP => b"a+".to_vec(),
+            _ => return Ok(Err(Failed(0, EINVAL))),
+        };
+
+        if flags & BINARY != 0 {
+            mode.push(b'b');
+        }
+
+        let path = if wide {
+            let Some(Some(path)) = self.drive_name_wide_resolved(memory, name)? else {
+                return Ok(Err(Failed(0, EINVAL)));
+            };
+            path
+        } else {
+            let bytes = c_string(memory, name, MAX_NAME + 1).map_err(fault)?;
+
+            if bytes.len() as u64 > MAX_NAME {
+                return Ok(Err(Failed(0, EINVAL)));
+            }
+
+            let Some(path) = self.resolve_path(&bytes) else {
+                return Ok(Err(Failed(0, EINVAL)));
+            };
+
+            path
+        };
+
+        let file = match self
+            .opened
+            .open(memory, drive, path.as_bytes(), &mode, default_binary)
+        {
+            Ok(file) => file,
+            Err(errno) => return Ok(Err(Failed(0, errno))),
+        };
+
+        if flags & ATE != 0 {
+            if let Err(errno) = self.opened.seek(drive, file, 0, 2) {
+                // Attempt cleanup while preserving the original seek error.
+                let _ = self.close(memory, drive, file)?;
+                return Ok(Err(Failed(0, errno)));
+            }
+        }
+
+        Ok(Ok(file))
+    }
+
     pub(super) fn open_temporary(
         &mut self,
         memory: &mut GuestMemory,

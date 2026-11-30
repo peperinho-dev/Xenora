@@ -2815,6 +2815,54 @@ pub(crate) mod handlers {
         or_errno(context, outcome)
     }
 
+    fn fiopen_common(
+        context: &mut ServiceContext<'_>,
+        name: u64,
+        flags: i32,
+        protection: i32,
+        wide: bool,
+    ) -> Outcome<u64> {
+        let default_binary = context
+            .state
+            .crt_startup()
+            .file_mode_binary(context.memory)?;
+
+        let outcome = {
+            let mut streams = context.state.crt_streams();
+            let mut drive = context.state.objects.lock().expect("guest object state");
+
+            streams.open_msvc_file(
+                context.memory,
+                &mut drive,
+                name,
+                flags as u32,
+                protection as u32,
+                wide,
+                default_binary,
+            )
+        };
+
+        or_errno(context, outcome)
+    }
+
+    pub fn fiopen_narrow(
+        context: &mut ServiceContext<'_>,
+        name: u64,
+        flags: i32,
+        protection: i32,
+    ) -> Outcome<u64> {
+        fiopen_common(context, name, flags, protection, false)
+    }
+
+    pub fn fiopen_wide(
+        context: &mut ServiceContext<'_>,
+        name: u64,
+        flags: i32,
+        protection: i32,
+    ) -> Outcome<u64> {
+        fiopen_common(context, name, flags, protection, true)
+    }
+
     pub fn fopen(context: &mut ServiceContext<'_>, name: u64, mode: u64) -> Outcome<u64> {
         let default_binary = context
             .state

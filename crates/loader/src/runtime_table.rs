@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 359] = [
+pub static SERVICES: [ServiceMetadata; 361] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -3961,6 +3961,28 @@ pub static SERVICES: [ServiceMetadata; 359] = [
         reference: "Microsoft CRT vswscanf and scanf format specification",
         tests: &["runtime_file_types::wave4_wide_numeric_scan"],
     },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?_Fiopen@std@@YAPEAU_iobuf@@PEBDHH@Z",
+        parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "i32" }, Parameter { name: "protection", kind: "i32" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "null on open failure; unsupported sharing or modes stop the guest",
+        reference: "Microsoft STL file streams and CRT file opening",
+        tests: &["runtime_file_types::wave5_msvc_file_open"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z",
+        parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "i32" }, Parameter { name: "protection", kind: "i32" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "null on open failure; unsupported sharing or modes stop the guest",
+        reference: "Microsoft STL file streams and CRT file opening",
+        tests: &["runtime_file_types::wave5_msvc_file_open"],
+    },
 ];
 
 /// Register every generated service and its API-set aliases.
@@ -7077,6 +7099,26 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a5 = call.u64(5)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: i32 = handlers::vswscanf(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?_Fiopen@std@@YAPEAU_iobuf@@PEBDHH@Z", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.i32(1)?;
+        let a2 = call.i32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::fiopen_narrow(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.i32(1)?;
+        let a2 = call.i32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::fiopen_wide(&mut context, a0, a1, a2)?;
         Ok(result.place(cpu))
     });
     for service in &SERVICES {
