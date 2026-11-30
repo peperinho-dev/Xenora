@@ -963,7 +963,7 @@
       "counts_toward_personal_workload": true,
       "issue": null,
       "pr": 2002,
-      "test_status": "Draft PR #2002 adds the four PREFETCHh forms. Passed locally: format, generated decoder and LLVM fixtures, 9 cpu_features tests, 22 x86_integer tests including dual-engine no-fault and refusal controls, all offline audits, and the ARM64 release build. Workspace tests: 507 loader unit tests passed with one pre-existing Xbox launch fixture failure from the missing Homebrew rust-lld. Workspace Clippy is blocked by five lints in untouched synch.rs and datetime.rs; a scoped loader Clippy pass with only those unrelated lints allowed is clean.",
+      "test_status": "PR #2002 adds the four PREFETCHh forms and is rebased onto origin/main at 1a541f7b. Passed locally after rebase: format, generated decoder and LLVM fixtures, 9 cpu_features tests, 22 x86_integer tests including dual-engine no-fault and refusal controls, all offline audits, scoped loader Clippy with only unrelated upstream lints allowed, and the ARM64 release build. The earlier workspace run had 507 loader unit tests pass with one pre-existing Xbox launch fixture failure from the missing Homebrew rust-lld. Full workspace Clippy remains blocked on this base by lints in untouched service files; the focused unblock is PR #2008 and no prefetch-file finding is known.",
       "limitations": "Hint cache effects are not simulated. Local interpreter and ARM64 DBT agreement is synthetic evidence only; no hardware, Windows, Xbox, game-execution or independent-acceptance claim. SSE CPUID stays clear because MMX-state conversions remain unsupported; unsupported forms must still fail explicitly.",
       "assignment_side": "personal"
     },
